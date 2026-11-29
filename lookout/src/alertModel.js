@@ -27,6 +27,13 @@ export function mapAlert(raw) {
     // leaving a gap that reads as a broken image.
     suspectImageUrl: raw.suspect_image_url || "",
     suspectStatus: raw.suspect_status || "",
+    // Illegal parking only: a crop of the one vehicle this alert fired for,
+    // so a busy frame with several vehicles the same colour doesn't leave a
+    // reviewer guessing which box it was.
+    flaggedVehicleImageUrl: raw.flagged_vehicle_image_url || "",
+    // Improper disposal only: the exact crop handed to the zero-shot bag
+    // check (YOLO-World) for the verdict Object confidence is built from.
+    objectCropImageUrl: raw.object_crop_image_url || "",
     // When the owner walked off, and where this sits in an uploaded clip
     // (`timestamp` is wall clock, which on a clip is not the same thing).
     ownerLeftAt: raw.owner_left_at ?? null,
@@ -43,6 +50,10 @@ export function mapAlert(raw) {
     annotatedOffset: raw.annotated_offset ?? null,
     officersAssignedIds: raw.officers_assigned ?? [],
     officersAssignedNames: raw.officers_assigned_names ?? [],
+    // Set when the officer who was on this alert asked off it and nobody has
+    // been assigned since — distinct from a plain "Unassigned" alert nobody
+    // has ever touched. Cleared server-side the moment anyone is assigned.
+    needsReassignment: !!raw.needs_reassignment,
     suspect: raw.suspect,
     notes: raw.notes,
     // The official status: stored level + its display name (Monitoring / Possible / Likely).
@@ -67,7 +78,23 @@ export function mapAlert(raw) {
     // "live" | "recorded" (uploaded clip with a Recorded-at time) | "processed" (uploaded clip, no time given)
     timeSource: raw.time_source ?? "live",
     reviewedBy: raw.reviewed_by_name,
+    reviewedById: raw.reviewed_by ?? null,
     reviewedAt: raw.reviewed_at,
+    // The dispatcher/admin who assigned officers_assigned — "" when nobody
+    // currently owns the assignment (never assigned, or cleared by a
+    // reassignment request).
+    assignedById: raw.assigned_by ?? null,
+    assignedByName: raw.assigned_by_name || "",
+    // WHEN assigned_by was set — its own timestamp, never reviewedAt (an
+    // officer who resolves their own assignment reviews it at a different
+    // moment than when they were assigned).
+    assignedAt: raw.assigned_at ?? null,
+    // True when whoever reviewed (resolved/dismissed) this is also one of
+    // the assigned officers — the officer closed out their own assignment,
+    // not a dispatcher acting on it. Records uses this to show "Assigned by
+    // {dispatcher}" instead of a "Reviewed by {officer}" that would just
+    // repeat the Officer column back.
+    reviewedByIsAssignedOfficer: !!raw.reviewed_by_is_assigned_officer,
   };
 }
 

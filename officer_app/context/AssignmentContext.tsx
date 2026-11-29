@@ -37,6 +37,10 @@ export interface Assignment {
   assignedOfficerIds: number[];
   assignedOfficerNames: string[];
   status: "active" | "dispatched" | "acknowledged" | "resolved";
+  // Set when the officer who was on this alert asked off it and nobody has
+  // been assigned since — distinct from a plain "active" alert nobody has
+  // ever touched.
+  needsReassignment: boolean;
   notes: string;
   imageUrl: string;
   videoUrl: string;
@@ -70,6 +74,7 @@ function mapAlert(raw: api.ApiAlert, typesByCode: Record<string, ViolationTypeMe
     assignedOfficerIds: raw.officers_assigned,
     assignedOfficerNames: raw.officers_assigned_names,
     status: raw.status,
+    needsReassignment: !!raw.needs_reassignment,
     notes: raw.notes,
     imageUrl: raw.image_url,
     videoUrl: raw.video_url,
@@ -87,6 +92,7 @@ interface AssignmentContextType {
   acceptAssignment: (id: string) => Promise<void>;
   resolveAssignment: (id: string, notes?: string) => Promise<void>;
   dismissAssignment: (id: string, reason: string) => Promise<void>;
+  requestReassignment: (id: string, reason?: string) => Promise<void>;
 }
 
 const AssignmentContext = createContext<AssignmentContextType | null>(null);
@@ -262,6 +268,16 @@ export function AssignmentProvider({ children }: { children: React.ReactNode }) 
     [assignments, refreshAssignments]
   );
 
+  const requestReassignment = useCallback(
+    async (id: string, reason?: string) => {
+      const a = assignments.find((x) => x.id === id);
+      if (!a) return;
+      await api.requestReassignment(a.dbId, reason);
+      await refreshAssignments();
+    },
+    [assignments, refreshAssignments]
+  );
+
   const activeAssignments = assignments.filter((a) => a.status === "active" || a.status === "dispatched");
   const historyAssignments = assignments.filter((a) => a.status === "acknowledged" || a.status === "resolved");
 
@@ -278,6 +294,7 @@ export function AssignmentProvider({ children }: { children: React.ReactNode }) 
         acceptAssignment,
         resolveAssignment,
         dismissAssignment,
+        requestReassignment,
       }}
     >
       {children}

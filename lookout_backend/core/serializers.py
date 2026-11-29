@@ -351,6 +351,13 @@ class AlertSerializer(serializers.ModelSerializer):
     )
     officers_assigned_names = serializers.SerializerMethodField()
     reviewed_by_name = serializers.SerializerMethodField()
+    assigned_by_name = serializers.SerializerMethodField()
+    # True when whoever reviewed (resolved/dismissed) this alert is also one
+    # of the officers it was assigned to — i.e. the officer closed out their
+    # own assignment, rather than a dispatcher acting on it. The Records page
+    # uses this to show "Assigned by {dispatcher}" instead of a "Reviewed by
+    # {officer}" that would just repeat the Officer column back.
+    reviewed_by_is_assigned_officer = serializers.SerializerMethodField()
     # The watchers store a relative path (see core/media.py) — resolved to an
     # absolute URL here, against THIS request, so the host always matches
     # whatever the client actually connected through (localhost, a LAN IP, or
@@ -453,7 +460,7 @@ class AlertSerializer(serializers.ModelSerializer):
             "id", "code", "type", "status", "camera", "camera_zone",
             "camera_address", "timestamp",
             "confidence", "description", "image_url", "video_url", "raw_video_url",
-            "officers_assigned", "officers_assigned_names", "suspect", "notes",
+            "officers_assigned", "officers_assigned_names", "needs_reassignment", "suspect", "notes",
             # Improper disposal only: the "likely dropped by" crop, why it
             # is (or is not) there, when the owner walked off, and where in
             # an uploaded clip this sits -- `timestamp` is wall clock.
@@ -470,17 +477,22 @@ class AlertSerializer(serializers.ModelSerializer):
             # the human label calibrate_weights fits the final weights against.
             # The reviewer's identity is stamped server-side alongside it.
             "reviewed_valid", "reviewed_by", "reviewed_by_name", "reviewed_at",
+            "assigned_by", "assigned_by_name", "assigned_at", "reviewed_by_is_assigned_officer",
         ]
         read_only_fields = [
             # Written by the detectors through the ORM only. A client that
             # could PATCH its own cue vector could rewrite the calibration
             # training data after the fact.
             "level", "level_label", "peak_level", "peak_level_label", "last_seen_at",
-            "object_confidence", "cues", "ai_context", "timeline",
+            "object_confidence", "cues", "ai_context", "timeline", "needs_reassignment",
             "suspect_status", "owner_left_at", "footage_offset", "clip_offset", "annotated_offset",
             # Who reviewed it is recorded FROM the authenticated request, so a
             # client cannot name somebody else as the reviewer.
             "reviewed_by", "reviewed_by_name", "reviewed_at",
+            # Stamped server-side in perform_update/request_reassignment —
+            # same reasoning as reviewed_by: a client naming its own assigner
+            # would make the field meaningless as an audit trail.
+            "assigned_by", "assigned_by_name", "assigned_at", "reviewed_by_is_assigned_officer",
         ]
 
     def get_officers_assigned_names(self, obj):
@@ -494,6 +506,17 @@ class AlertSerializer(serializers.ModelSerializer):
         rather than losing the review.
         """
         return str(obj.reviewed_by) if obj.reviewed_by else ""
+
+    def get_assigned_by_name(self, obj):
+        """Display name of the dispatcher/admin who assigned this alert's officers, or "" if
+        nobody currently owns the assignment (never assigned, or cleared by a reassignment
+        request). Survives the assigner's account being deleted, same as reviewed_by_name."""
+        return str(obj.assigned_by) if obj.assigned_by else ""
+
+    def get_reviewed_by_is_assigned_officer(self, obj):
+        if obj.reviewed_by_id is None:
+            return False
+        return obj.officers_assigned.filter(user_id=obj.reviewed_by_id).exists()
 
     def _check_media_file(self, value):
         """Return None if value is a local media path whose file does not exist on disk."""

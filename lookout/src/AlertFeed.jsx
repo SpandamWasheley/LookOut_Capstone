@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bell, Clock, AlertTriangle, Radio, CheckCircle, X, Camera as CameraIcon, Moon, Sun, Sunset, ChevronRight, Search } from "lucide-react";
+import { Bell, Clock, AlertTriangle, Radio, CheckCircle, X, Camera as CameraIcon, Moon, Sun, Sunset, ChevronRight, Search, ArrowUpDown } from "lucide-react";
 import { resolveViolationType, violationDisplay } from "./constants/violationTypes";
 import { ViolationModal } from "./ViolationModal";
 import { mapAlert, levelColor } from "./alertModel";
 import { DispatchModal } from "./DispatchModal";
 import { TypeFilterDropdown } from "./TypeFilterDropdown";
+import { StatusFilterDropdown } from "./StatusFilterDropdown";
+import { DateFilterDropdown } from "./DateFilterDropdown";
 import { useTestingTools } from "./useTestingTools";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { getAlerts, getAllAlerts, getAlertCounts, getOfficers, getCameras, updateAlert } from "./api";
@@ -252,6 +254,12 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
   const officerCount = alert.officersAssignedNames.length;
   const assigned = alert.status === "dispatched";
   const isNew = isNewAlert(alert);
+  // No dispatcher/admin approval sits between an officer asking off an alert
+  // and it going back to the pool — so the card itself has to flag that
+  // loudly, the same way a brand-new alert does, or a request that needed
+  // nobody's sign-off could also get nobody's attention.
+  const flaggedForReassignment = alert.needsReassignment && !isNew;
+  const outlineColor = isNew ? "rgba(239,68,68,0.45)" : flaggedForReassignment ? "rgba(249,115,22,0.5)" : "var(--border)";
 
   return (
     <div
@@ -261,18 +269,20 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
       style={{
         // A just-arrived alert is tinted and outlined as well as badged, so it
         // reads as new from across the room rather than only on close reading.
-        background: isNew ? "rgba(239,68,68,0.06)" : "var(--card)",
-        border: `1px solid ${isNew ? "rgba(239,68,68,0.45)" : "var(--border)"}`,
+        // A reassignment request gets the same treatment, in orange instead
+        // of red, since nobody approves it before it happens.
+        background: isNew ? "rgba(239,68,68,0.06)" : flaggedForReassignment ? "rgba(249,115,22,0.07)" : "var(--card)",
+        border: `1px solid ${outlineColor}`,
         // Compact panel only: grows the card past its base 56px to soak up
         // leftover space that wouldn't otherwise fit another card — inline
         // style wins over the Tailwind h-[56px] class above.
         ...(thin && extraPad > 0 ? { height: THIN_CARD_H + extraPad } : {}),
       }}
       onMouseEnter={(e) => { e.currentTarget.style.borderColor = vcfg.border; }}
-      // Back to the NEW outline, not the default one — hovering a new alert
-      // and moving away must not quietly strip its highlight.
+      // Back to the highlighted outline (new / needs-reassignment), not the
+      // default one — hovering away must not quietly strip it.
       onMouseLeave={(e) => {
-        e.currentTarget.style.borderColor = isNew ? "rgba(239,68,68,0.45)" : "var(--border)";
+        e.currentTarget.style.borderColor = outlineColor;
       }}
     >
       {/* Left color stripe */}
@@ -310,11 +320,15 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
                   {alert.id}
                 </span>
                 <span className="flex items-center gap-1 flex-shrink-0"><Clock size={11} /> Reported {formatDateTime(alert.timestamp)}</span>
-                {officerCount > 0 && (
+                {officerCount > 0 ? (
                   <span className="flex items-center gap-1 flex-shrink-0" style={{ color: "#3b82f6" }}>
                     · <Radio size={10} /> {officerCount} officer{officerCount !== 1 ? "s" : ""}
                   </span>
-                )}
+                ) : flaggedForReassignment ? (
+                  <span className="flex items-center gap-1 flex-shrink-0 font-semibold" style={{ color: "#f97316" }}>
+                    · Needs Reassignment
+                  </span>
+                ) : null}
               </div>
             </div>
 
@@ -354,9 +368,9 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
             {/* Right: the assignment state (where the "% conf" used to be). */}
             <div className="flex flex-col items-center gap-1 flex-shrink-0 text-center">
               <span className="text-[13px] font-semibold px-2 py-0.5 rounded-full"
-                style={{ background: assigned ? "rgba(59,130,246,0.12)" : "rgba(239,68,68,0.10)",
-                         color: assigned ? "#3b82f6" : "#ef4444" }}>
-                {assigned ? "Assigned" : "Unassigned"}
+                style={{ background: assigned ? "rgba(59,130,246,0.12)" : alert.needsReassignment ? "rgba(249,115,22,0.12)" : "rgba(239,68,68,0.10)",
+                         color: assigned ? "#3b82f6" : alert.needsReassignment ? "#f97316" : "#ef4444" }}>
+                {assigned ? "Assigned" : alert.needsReassignment ? "Needs Reassignment" : "Unassigned"}
               </span>
               {officerCount > 0 && (
                 <span className="flex items-center gap-1 text-[13px] font-medium" style={{ color: "#3b82f6" }}>
@@ -426,7 +440,15 @@ function RightPanel({ alerts, cameras, counts }) {
   const todayAlerts = alerts.filter((a) => new Date(a.timestamp).toDateString() === todayStr);
 
   const allTimeTotal   = counts?.total           ?? alerts.length;
+  // Always the system-wide queue, never personal — computed server-side as
+  // its own key rather than active+dispatched, because `dispatched` below IS
+  // personal for a dispatcher and summing the two here would quietly make
+  // "Open" personal too.
+  const openCount      = counts?.open            ?? alerts.filter((a) => a.status === "active" || a.status === "dispatched").length;
   const activeCount    = counts?.active          ?? alerts.filter((a) => a.status === "active").length;
+  // Personal for a dispatcher/"both" account (only what THEY assigned),
+  // system-wide for an admin — the server decides which, based on the
+  // caller's role (see alert_counts).
   const dispatchedCount = counts?.dispatched     ?? alerts.filter((a) => a.status === "dispatched").length;
   const todayTotal     = counts?.today           ?? todayAlerts.length;
   const todayResolved  = counts?.today_resolved  ?? todayAlerts.filter((a) => a.status === "resolved").length;
@@ -477,7 +499,7 @@ function RightPanel({ alerts, cameras, counts }) {
         {sectionLabel("Violations")}
         <div className="grid grid-cols-2 gap-2">
           {[
-            { label: "Open",            value: activeCount + dispatchedCount, color: "#a855f7" },
+            { label: "Open",            value: openCount,       color: "#a855f7" },
             { label: "Today",           value: todayTotal,      color: "#f59e0b" },
             { label: "Assigned",        value: dispatchedCount, color: "#3b82f6" },
             { label: "Unassigned",      value: activeCount,     color: "#ef4444" },
@@ -495,7 +517,7 @@ function RightPanel({ alerts, cameras, counts }) {
 
       {/* Recent Alerts — fills remaining height */}
       <div className="px-4 py-4 flex flex-col flex-1 min-h-0">
-        {sectionLabel(`Recent Alerts${recentAlerts.length > 0 ? ` · ${recentAlerts.length}` : ""}`)}
+        {sectionLabel("Recent Alerts")}
         {recentAlerts.length === 0 ? (
           <div className="flex flex-col items-center justify-center flex-1 gap-1.5">
             <Bell size={22} style={{ color: "var(--muted-foreground)", opacity: 0.4 }} />
@@ -505,20 +527,28 @@ function RightPanel({ alerts, cameras, counts }) {
           <div className="scrollbar-visible flex flex-col gap-2 overflow-y-auto flex-1 min-h-0">
             {recentAlerts.slice(0, 5).map((a) => {
               const vcfg = violationDisplay(a.type);
+              const VIcon = vcfg.icon;
               const scfg = statusConfig[a.status] ?? statusConfig.active;
               return (
+                // Colored by violation type on the OUTLINE only, always on
+                // (not a hover effect) — the fill stays the plain card
+                // background so the color reads as a category marker, not a
+                // wash over the card's own content.
                 <div key={a.id} className="rounded-lg p-2.5 flex-shrink-0"
-                  style={{ background: "var(--secondary)", borderLeft: `3px solid ${vcfg.color}`, border: "1px solid var(--border)" }}>
+                  style={{ background: "var(--card)", border: `1px solid ${vcfg.color}` }}>
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-[14px] font-semibold truncate pr-1" style={{ color: "var(--foreground)" }}>{vcfg.label}</span>
+                    <span className="flex items-center gap-1.5 text-[14px] font-semibold truncate pr-1" style={{ color: "var(--foreground)" }}>
+                      <VIcon size={13} style={{ color: vcfg.color, flexShrink: 0 }} />
+                      {vcfg.short}
+                    </span>
                     <span className="text-[12px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0"
                       style={{ background: scfg.bg, color: a.levelLabel ? levelColor(a.levelLabel) : scfg.color }}>
                       {a.levelLabel || scfg.label}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--muted-foreground)" }}>
-                    <span className="flex items-center gap-1.5 leading-none"><Clock size={11} className="shrink-0" /><span>{formatDateTime(a.timestamp)}</span></span>
-                    <span className="ml-auto font-medium" style={{ color: a.status === "dispatched" ? "#3b82f6" : "#ef4444" }}>{a.status === "dispatched" ? "Assigned" : "Unassigned"}</span>
+                    <span className="font-medium" style={{ fontFamily: "'DM Mono', monospace", color: "var(--foreground)" }}>{a.id}</span>
+                    <span className="ml-auto font-medium" style={{ color: a.status === "dispatched" ? "#3b82f6" : a.needsReassignment ? "#f97316" : "#ef4444" }}>{a.status === "dispatched" ? "Assigned" : a.needsReassignment ? "Reassign" : "Unassigned"}</span>
                   </div>
                 </div>
               );
@@ -545,12 +575,20 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
   const [selectedAlert, setSelectedAlert] = useState(null);
   const [dispatchingAlert, setDispatchingAlert] = useState(null);
   const [dismissTarget, setDismissTarget] = useState(null);
-  const [statusFilter, setStatusFilter] = useState("all");
+  // Empty Set = "All". Otherwise a status is shown if it matches ANY
+  // selected key — at most 2 of the 3 can be picked (StatusFilterDropdown
+  // disables the 3rd; all 3 would just be "All" again).
+  const [statusFilter, setStatusFilter] = useState(new Set());
   // Monitoring = an object was seen but the evidence is still thin: a quiet watchlist, hidden
   // here by default (Possible / Likely only). The toggle adds those events to the list.
   const [showMonitoring, setShowMonitoring] = useState(false);
   const showMonitoringRef = useRef(false);
   const [typeFilter, setTypeFilter] = useState(new Set());
+  // "YYYY-MM-DD" strings straight from the <input type="date">s, or "" for
+  // no bound. Compared against `timestamp` as whole calendar days, inclusive
+  // on both ends, so picking the same day for both shows just that day.
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [search, setSearch] = useState("");
   const [sortOrder, setSortOrder] = useState("newest"); // "newest" | "oldest"
   const [actionError, setActionError] = useState("");
@@ -584,13 +622,26 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
     // alert must still match a "theft" filter selection (the checkboxes
     // below are built from VIOLATION_TYPES' canonical codes).
     if (typeFilter.size > 0 && !typeFilter.has(resolveViolationType({ code: a.type }).code)) return false;
+    // Date range — whole calendar days, inclusive, local time (matches what
+    // the date picker and the card's own displayed date both show).
+    if (showFilters && (dateFrom || dateTo)) {
+      const t = new Date(a.timestamp);
+      if (dateFrom && t < new Date(`${dateFrom}T00:00:00`)) return false;
+      if (dateTo && t > new Date(`${dateTo}T23:59:59.999`)) return false;
+    }
     // Peak, not current: an event that reached Possible stays on this panel even
     // after its cues fade and it drops back to Monitoring. Same rule the server
     // applies to the full list (AlertViewSet.get_queryset).
     if (!showFilters) return a.status === "active" && a.peakLevel !== "monitoring";
-    if (statusFilter === "active")     return a.status === "active";
-    if (statusFilter === "dispatched") return a.status === "dispatched";
-    return true;
+    if (statusFilter.size === 0) return true;
+    // "Unassigned" now means never-touched specifically — a reassignment
+    // request also leaves status "active", but it has its own option so the
+    // two aren't silently lumped back together.
+    return (
+      (statusFilter.has("active") && a.status === "active" && !a.needsReassignment) ||
+      (statusFilter.has("dispatched") && a.status === "dispatched") ||
+      (statusFilter.has("needs_reassignment") && !!a.needsReassignment)
+    );
   });
   // Alerts tab only: fuzzy-searchable by ID/type/description/zone/suspect, then
   // sorted purely by the visible Latest/Oldest toggle — no hidden secondary sort,
@@ -698,6 +749,17 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
       const next = new Set(prev);
       if (next.has(type)) next.delete(type);
       else next.add(type);
+      return next;
+    });
+  };
+
+  // Same "at most N-1" rule as toggleType — the cap itself lives in
+  // StatusFilterDropdown (it disables the checkbox); this just flips one key.
+  const toggleStatus = (key) => {
+    setStatusFilter((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -975,7 +1037,10 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
 
       {/* Page header */}
       {(() => {
-        const headerColor = statusFilter === "active" ? "#ef4444" : statusFilter === "dispatched" ? "#3b82f6" : null;
+        // Only tinted when exactly one status is picked — with two selected
+        // (or none, i.e. "All") there's no single color to tint the header.
+        const STATUS_FILTER_COLORS = { active: "#ef4444", dispatched: "#3b82f6", needs_reassignment: "#f97316" };
+        const headerColor = statusFilter.size === 1 ? STATUS_FILTER_COLORS[[...statusFilter][0]] : null;
         return (
           <div className="flex items-center justify-between px-6 py-4 flex-shrink-0 transition-colors duration-200"
             style={{
@@ -1006,25 +1071,34 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
           {/* One toolbar row: filter chips on the left; search, sort and the record count
               right-aligned. Wraps onto a second line only when the screen is too narrow. */}
           <div className="flex items-center flex-wrap gap-x-3 gap-y-2 py-3 flex-shrink-0">
-            <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-              {(["all", "active", "dispatched"]).map((s) => {
-                const isActive = statusFilter === s;
-                const scfg = statusConfig[s];
-                return (
-                  <button
-                    key={s}
-                    onClick={() => setStatusFilter(s)}
-                    className="px-3 py-1 text-xs font-medium rounded-full transition-all capitalize whitespace-nowrap"
-                    style={{
-                      background: isActive ? (s === "all" ? "var(--primary)" : scfg.bg) : "var(--secondary)",
-                      color: isActive ? (s === "all" ? "var(--primary-foreground)" : scfg.color) : "var(--muted-foreground)",
-                      border: `1px solid ${isActive ? (s === "all" ? "var(--primary)" : scfg.color + "40") : "var(--border)"}`,
-                    }}
-                  >
-                    {s === "all" ? "All" : scfg?.label ?? s}
-                  </button>
-                );
-              })}
+            {/* Search now takes the spot the filter chips used to sit in and
+                grows to fill it, since it has nothing else competing for that
+                space on this side of the row. */}
+            <div className="relative flex-1 min-w-[12rem] max-w-[400px] mr-3">
+              <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2"
+                style={{ color: "var(--muted-foreground)" }} />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search…"
+                title="Search by Alert ID, type, zone or description"
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg text-[14px] outline-none"
+                style={{ background: "var(--secondary)", border: "1px solid var(--border)", color: "var(--foreground)" }}
+              />
+            </div>
+
+            <div className="flex items-center flex-wrap gap-1.5 ml-auto min-w-0">
+              {/* Status filter — a dropdown rather than one pill per status: a
+                  3rd pill for "Needs Reassignment" alongside "All",
+                  "Unassigned" and "Assigned" was one too many chips, and
+                  "All" already covers "pick all three" so the dropdown caps
+                  a selection at 2. Same button size/shape as the Type filter
+                  right next to it, so the two read as one family of control. */}
+              <StatusFilterDropdown
+                selected={statusFilter}
+                onToggle={toggleStatus}
+                onClear={() => setStatusFilter(new Set())}
+              />
 
               {testingTools && <button
                 onClick={toggleMonitoring}
@@ -1047,42 +1121,25 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
                 onToggle={toggleType}
                 onClear={() => setTypeFilter(new Set())}
               />
-            </div>
 
-            <div className="flex items-center flex-wrap gap-2 ml-auto min-w-0">
-              <div className="relative w-44 min-w-[8rem]">
-                <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2"
-                  style={{ color: "var(--muted-foreground)" }} />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search…"
-                  title="Search by Alert ID, type, zone or description"
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg text-xs outline-none"
-                  style={{ background: "var(--secondary)", border: "1px solid var(--border)", color: "var(--foreground)" }}
-                />
-              </div>
+              <DateFilterDropdown
+                from={dateFrom}
+                to={dateTo}
+                onChange={(f, t) => { setDateFrom(f); setDateTo(t); }}
+                onClear={() => { setDateFrom(""); setDateTo(""); }}
+              />
 
-              <div className="flex items-center gap-0.5 p-0.5 rounded-full flex-shrink-0"
-                style={{ background: "var(--secondary)", border: "1px solid var(--border)" }}>
-                {[{ key: "newest", label: "Latest first" }, { key: "oldest", label: "Oldest first" }].map((o) => {
-                  const isActive = sortOrder === o.key;
-                  return (
-                    <button
-                      key={o.key}
-                      onClick={() => setSortOrder(o.key)}
-                      className="px-2.5 py-1 text-[13px] font-medium rounded-full transition-all whitespace-nowrap"
-                      style={{
-                        background: isActive ? "var(--card)" : "transparent",
-                        color: isActive ? "var(--foreground)" : "var(--muted-foreground)",
-                        boxShadow: isActive ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                      }}
-                    >
-                      {o.label}
-                    </button>
-                  );
-                })}
-              </div>
+              {/* One toggle button, not a two-way segmented pill — it only
+                  ever shows the CURRENT order, and a click flips it, same as
+                  any other single-state toggle in this toolbar. */}
+              <button
+                onClick={() => setSortOrder((o) => (o === "newest" ? "oldest" : "newest"))}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14px] font-medium transition-all whitespace-nowrap flex-shrink-0"
+                title={sortOrder === "newest" ? "Showing latest first — click for oldest first" : "Showing oldest first — click for latest first"}
+                style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}
+              >
+                <ArrowUpDown size={12} /> {sortOrder === "newest" ? "Latest" : "Oldest"}
+              </button>
 
               <span className="text-[14px] whitespace-nowrap flex-shrink-0" style={{ color: "var(--muted-foreground)" }}>
                 {visible.length} record{visible.length !== 1 ? "s" : ""}

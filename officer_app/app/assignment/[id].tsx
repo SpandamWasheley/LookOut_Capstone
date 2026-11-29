@@ -1470,7 +1470,7 @@ const rpStyles = StyleSheet.create({
 
 export default function AssignmentDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { getAssignment, acceptAssignment, resolveAssignment, dismissAssignment } = useAssignments();
+  const { getAssignment, acceptAssignment, resolveAssignment, dismissAssignment, requestReassignment } = useAssignments();
   const { officer } = useAuth();
   const c = useColors();
   const insets = useSafeAreaInsets();
@@ -1479,6 +1479,7 @@ export default function AssignmentDetailScreen() {
   const assignment = getAssignment(id ?? "");
   const [dismissModalVisible, setDismissModalVisible] = useState(false);
   const [resolveModalVisible, setResolveModalVisible] = useState(false);
+  const [reassignConfirmVisible, setReassignConfirmVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showAllOfficers, setShowAllOfficers] = useState(false);
   const [tip, setTip] = useState<"status" | "object" | null>(null);
@@ -1523,8 +1524,13 @@ export default function AssignmentDetailScreen() {
   const canAct = (isUnassigned || isMine) && assignment.status !== "resolved" && assignment.status !== "acknowledged";
   const isClosed = assignment.status === "resolved" || assignment.status === "acknowledged";
 
-  const statusColor =
-    assignment.status === "active" ? c.danger : isClosed ? c.mutedForeground : c.primary;
+  // A reassignment request is surfaced ahead of a plain "Pending"/active
+  // alert nobody has ever touched — amber/orange, not the red "Unassigned"
+  // uses, so the two read as different situations at a glance.
+  const statusColor = assignment.needsReassignment
+    ? c.warning
+    : assignment.status === "active" ? c.danger : isClosed ? c.mutedForeground : c.primary;
+  const statusLabel = assignment.needsReassignment ? "Needs Reassignment" : STATUS_DISPLAY[assignment.status];
 
   const handleAccept = async () => {
     if (!officer) return;
@@ -1560,6 +1566,18 @@ export default function AssignmentDetailScreen() {
     }
   };
 
+  const handleRequestReassignment = async () => {
+    if (Platform.OS !== "web") Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    setBusy(true);
+    try {
+      await requestReassignment(assignment.id);
+      setReassignConfirmVisible(false);
+      router.back();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <View style={[styles.root, { backgroundColor: c.background }]}>
       <View
@@ -1573,7 +1591,7 @@ export default function AssignmentDetailScreen() {
         </Pressable>
         <Text style={[styles.topBarTitle, { color: c.foreground }]}>Assignment</Text>
         <View style={[styles.statusPillTop, { borderColor: statusColor }]}>
-          <Text style={[styles.statusPillText, { color: statusColor }]}>{STATUS_DISPLAY[assignment.status]}</Text>
+          <Text style={[styles.statusPillText, { color: statusColor }]}>{statusLabel}</Text>
         </View>
       </View>
 
@@ -1767,6 +1785,24 @@ export default function AssignmentDetailScreen() {
           )}
         </View>
 
+        {/* Can't attend after all (emergency, conflicting call, etc.) — asks
+            off the alert without a dispatcher's approval. Placed right under
+            who's assigned, not in the sticky action bar, since it acts on
+            the assignment itself rather than closing the scene. */}
+        {isMine && !sceneClosed && (
+          <Pressable
+            onPress={() => setReassignConfirmVisible(true)}
+            disabled={busy}
+            style={({ pressed }) => [
+              styles.reassignBtn,
+              { borderColor: c.warning, opacity: pressed || busy ? 0.7 : 1 },
+            ]}
+          >
+            <Feather name="repeat" size={15} color={c.warning} />
+            <Text style={[styles.reassignBtnText, { color: c.warning }]}>Request Reassignment</Text>
+          </Pressable>
+        )}
+
         {/* Citations filed so far — the officer's working memory for a multi-person scene */}
         {citationsForAlert.length > 0 && (
           <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
@@ -1893,6 +1929,47 @@ export default function AssignmentDetailScreen() {
       )}
 
       <DismissModal visible={dismissModalVisible} onClose={() => setDismissModalVisible(false)} onConfirm={handleDismissConfirm} />
+
+      <Modal visible={reassignConfirmVisible} animationType="fade" transparent onRequestClose={() => setReassignConfirmVisible(false)}>
+        <Pressable style={officersStyles.overlay} onPress={() => setReassignConfirmVisible(false)}>
+          <Pressable
+            style={[officersStyles.sheet, { backgroundColor: c.card, borderColor: c.border }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={rStyles.header}>
+              <View style={[rStyles.iconWrap, { backgroundColor: c.warningLight }]}>
+                <Feather name="repeat" size={18} color={c.warning} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[rStyles.title, { color: c.foreground }]}>Request Reassignment?</Text>
+                <Text style={[rStyles.subtitle, { color: c.mutedForeground }]}>
+                  Are you sure you want this Reassigned?
+                </Text>
+              </View>
+            </View>
+
+            <Text style={[cfStyles.reviewValue, { color: c.foreground, marginTop: 14 }]}>
+              You will be taken off this assignment and it will be flagged for a dispatcher to reassign.
+            </Text>
+
+            <View style={[rStyles.footerBtns, { marginTop: 16, width: "100%" }]}>
+              <Pressable onPress={() => setReassignConfirmVisible(false)} disabled={busy} style={[rStyles.cancelBtn, { borderColor: c.border }]}>
+                <Text style={[rStyles.cancelText, { color: c.mutedForeground }]}>Cancel</Text>
+              </Pressable>
+              <Pressable onPress={handleRequestReassignment} disabled={busy} style={[rStyles.confirmBtn, { backgroundColor: c.warning }]}>
+                {busy ? (
+                  <Spinner size={16} color={c.warningForeground} track={c.warningForeground + "33"} />
+                ) : (
+                  <>
+                    <Feather name="repeat" size={16} color={c.warningForeground} />
+                    <Text style={[rStyles.confirmText, { color: c.warningForeground }]}>Yes, Reassign</Text>
+                  </>
+                )}
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
       <ResolveModal
         key={assignment.dbId}
         visible={resolveModalVisible}
@@ -2106,6 +2183,8 @@ const styles = StyleSheet.create({
   actionBar: { flexDirection: "row", padding: 16, gap: 12, borderTopWidth: 1 },
   dismissBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, borderWidth: 1 },
   dismissBtnText: { fontSize: 15, fontFamily: "Inter_600SemiBold" },
+  reassignBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 12, borderRadius: 12, borderWidth: 1 },
+  reassignBtnText: { fontSize: 14, fontFamily: "Inter_600SemiBold" },
   advanceBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 14, borderRadius: 12 },
   advanceBtnText: { color: "#fff", fontSize: 15, fontFamily: "Inter_600SemiBold" },
   notFound: { marginTop: 12, fontSize: 16, fontFamily: "Inter_400Regular" },

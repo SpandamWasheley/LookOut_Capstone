@@ -1533,21 +1533,41 @@ def barangays(request):
 @api_view(["GET"])
 @permission_classes([permissions.IsAuthenticated])
 def alert_counts(request):
-    """Fast COUNT queries for dashboard KPI tiles — no serialization, no pagination."""
+    """Fast COUNT queries for dashboard KPI tiles — no serialization, no pagination.
+
+    Shared tiles (`open`/`active`/`today`) are always system-wide: a dispatcher
+    needs the whole incoming queue, not just their own slice of it. Role-scoped
+    tiles (`dispatched`/`today_resolved`/`today_dismissed`) are personal for a
+    dispatcher or "both" account — only alerts THEY assigned (assigned_by) or
+    reviewed (reviewed_by) — and stay system-wide for an admin. Same response
+    shape either way, so the client never has to know which mode it's in.
+    """
     from django.utils import timezone
     quiet = Q(peak_level="monitoring") | Q(peak_level="", level="monitoring")
     qs = Alert.objects.exclude(quiet)
     today_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
     today_qs = qs.filter(timestamp__gte=today_start)
+
+    dispatched_qs = qs.filter(status=Alert.Status.DISPATCHED)
+    today_resolved_qs = today_qs.filter(status=Alert.Status.RESOLVED)
+    today_dismissed_qs = today_qs.filter(status=Alert.Status.ACKNOWLEDGED)
+    if request.user.role != User.Role.ADMIN:
+        dispatched_qs = dispatched_qs.filter(assigned_by=request.user)
+        today_resolved_qs = today_resolved_qs.filter(assigned_by=request.user)
+        today_dismissed_qs = today_dismissed_qs.filter(reviewed_by=request.user)
+
     return Response({
         "total":           qs.count(),
+        # The open queue — active + dispatched together — regardless of who
+        # any of it is assigned to.
+        "open":            qs.filter(status__in=[Alert.Status.ACTIVE, Alert.Status.DISPATCHED]).count(),
         "active":          qs.filter(status=Alert.Status.ACTIVE).count(),
-        "dispatched":      qs.filter(status=Alert.Status.DISPATCHED).count(),
+        "dispatched":      dispatched_qs.count(),
         "resolved":        qs.filter(status=Alert.Status.RESOLVED).count(),
         "today":           today_qs.count(),
         "today_active":    today_qs.filter(status=Alert.Status.ACTIVE).count(),
-        "today_resolved":  today_qs.filter(status=Alert.Status.RESOLVED).count(),
-        "today_dismissed": today_qs.filter(status=Alert.Status.ACKNOWLEDGED).count(),
+        "today_resolved":  today_resolved_qs.count(),
+        "today_dismissed": today_dismissed_qs.count(),
     })
 
 
@@ -1609,10 +1629,26 @@ def _frames_from_clip(alert, media_root, n=8):
     return []
 
 
+class AlertFilter(django_filters.FilterSet):
+    # lookup_expr="date__..." compares the calendar date, not the raw
+    # datetime — plain "gte"/"lte" against a date would compare against
+    # midnight UTC, silently excluding almost every timestamp on date_to's
+    # day. Same pattern as CitationFilter.
+    date_from = django_filters.DateFilter(field_name="timestamp", lookup_expr="date__gte")
+    date_to = django_filters.DateFilter(field_name="timestamp", lookup_expr="date__lte")
+
+    class Meta:
+        model = Alert
+        fields = [
+            "status", "type", "camera", "officers_assigned",
+            "date_from", "date_to", "assigned_by", "reviewed_by",
+        ]
+
+
 class AlertViewSet(viewsets.ModelViewSet):
     queryset = (
         Alert.objects
-        .select_related("type", "camera", "reviewed_by")
+        .select_related("type", "camera", "reviewed_by", "assigned_by")
         .prefetch_related("officers_assigned")
         .all()
     )
@@ -1623,7 +1659,13 @@ class AlertViewSet(viewsets.ModelViewSet):
     # own 16 — and, since the list is paginated at 50 and ordered newest-first,
     # an assignment older than the newest fifty was never in the page it read.
     # A push would arrive for an alert the app could not show.
-    filterset_fields = ["status", "type", "camera", "officers_assigned"]
+    #
+    # `date_from`/`date_to`/`assigned_by`/`reviewed_by` are for the Records
+    # page's filters (date range, and — admin only, client-side — "filter by
+    # dispatcher"). Filtering by them never hands back a row get_queryset
+    # already excluded; a dispatcher narrowing to `?reviewed_by=<someone
+    # else>` just gets an empty page, not a bypass of the visibility rule.
+    filterset_class = AlertFilter
 
     def get_queryset(self):
         """Monitoring events are a quiet watchlist (spec v6): they never appear in
@@ -1653,6 +1695,15 @@ class AlertViewSet(viewsets.ModelViewSet):
             # ?closed=1 → resolved + acknowledged only (what the Records page shows)
             elif params.get("closed") == "1":
                 qs = qs.filter(status__in=[Alert.Status.RESOLVED, Alert.Status.ACKNOWLEDGED])
+            # A dismissal is private to whoever made that call (+ admins) — a
+            # false alarm is a judgment call, not a shared record every other
+            # dispatcher needs to see. Resolved stays visible to everyone;
+            # only ACKNOWLEDGED is restricted. Applied here rather than only
+            # under the ?closed=1 branch above, so there is no second, looser
+            # path (e.g. a plain list request) to the same rows.
+            user = self.request.user
+            if user.is_authenticated and user.role != User.Role.ADMIN:
+                qs = qs.exclude(Q(status=Alert.Status.ACKNOWLEDGED) & ~Q(reviewed_by=user))
         return qs
 
     # Statuses that mean somebody has looked at the footage and closed the
@@ -1695,6 +1746,24 @@ class AlertViewSet(viewsets.ModelViewSet):
         elif alert.status == Alert.Status.DISPATCHED and previous_status != Alert.Status.DISPATCHED:
             events.append(("assigned", "Assigned"))
             update["reviewed_valid"] = True
+
+        # Somebody is on it again, so the flag a reassignment request raised
+        # no longer applies. Only this path clears it (never a bare PATCH that
+        # leaves officers_assigned empty) — the point of the flag is to say
+        # nobody has picked this back up yet.
+        if newly_assigned and alert.needs_reassignment:
+            update["needs_reassignment"] = False
+
+        # Who DISPATCHED the officer(s), not who attends — distinct from
+        # officers_assigned, and the only way a dispatcher's personal counters
+        # and Records view can be scoped to "mine". Gated on the same role
+        # check as the push/sms notifications below: an officer accepting
+        # their own assignment goes through accept(), not this path, so it
+        # never reaches here, but a "both" account editing officers_assigned
+        # directly still counts as dispatching.
+        if newly_assigned and getattr(user, "role", "") in self.DISPATCHING_ROLES:
+            update["assigned_by"] = user
+            update["assigned_at"] = timezone.now()
 
         if alert.status != previous_status:
             if alert.status == Alert.Status.ACKNOWLEDGED:
@@ -1792,6 +1861,53 @@ class AlertViewSet(viewsets.ModelViewSet):
             from core import timeline
             timeline.add(alert.pk, "assigned", f"Assigned to {officer.name}", by=officer.name)
             Alert.objects.filter(pk=alert.pk).update(reviewed_valid=True)
+
+        return Response(self.get_serializer(alert).data)
+
+    @action(detail=True, methods=["post"], url_path="request-reassignment")
+    def request_reassignment(self, request, pk=None):
+        """An assigned officer can't attend after all (emergency, conflicting
+        call, etc.) and asks off the alert — no dispatcher approval needed.
+
+        Removes the requesting officer from officers_assigned. If that leaves
+        nobody on it, the alert goes back to ACTIVE (exactly like a fresh,
+        unassigned alert) and `needs_reassignment` is set so dispatchers can
+        tell it apart from one nobody has touched yet — it is surfaced ahead
+        of a plain "Unassigned" alert because somebody already started on it
+        and had to drop off. Cleared automatically the moment anyone is
+        assigned again (AlertViewSet.perform_update).
+        """
+        officer = getattr(request.user, "officer_profile", None)
+        if officer is None:
+            return Response({"detail": "Only officer accounts can request reassignment."}, status=403)
+
+        alert = self.get_object()
+        if not alert.officers_assigned.filter(pk=officer.pk).exists():
+            return Response({"detail": "You are not assigned to this alert."}, status=400)
+
+        reason = (request.data.get("reason") or "").strip()
+        alert.officers_assigned.remove(officer)
+        label = f"{officer.name} requested reassignment"
+        if reason:
+            label += f": {reason}"
+
+        update = {}
+        if not alert.officers_assigned.exists():
+            update["needs_reassignment"] = True
+            # Nobody currently owns this assignment — a dispatcher's personal
+            # "Assigned" count must stop including it until someone (possibly
+            # a different dispatcher) assigns it again.
+            update["assigned_by"] = None
+            update["assigned_at"] = None
+            if alert.status == Alert.Status.DISPATCHED:
+                update["status"] = Alert.Status.ACTIVE
+        if update:
+            Alert.objects.filter(pk=alert.pk).update(**update)
+            for name, value in update.items():
+                setattr(alert, name, value)
+
+        from core import timeline
+        timeline.add(alert.pk, "reassignment_requested", label, by=officer.name)
 
         return Response(self.get_serializer(alert).data)
 

@@ -71,7 +71,7 @@ export const VIOLATION_TYPES = {
   disposal: {
     code: "disposal",
     label: "Potential Abandoned Waste",
-    short: "Disposal",
+    short: "Waste",
     icon: Trash2,
     aliases: [
       "disposal",
@@ -205,6 +205,7 @@ export function violationDisplay(code) {
   const c = resolved.code !== "unknown" ? resolved.code : "unknown";
   return {
     label: resolved.code !== "unknown" ? resolved.label : humanizeType(code),
+    short: resolved.short,
     icon: resolved.icon,
     color: `var(--violation-${c}-dot)`,
     // Translucent tints for icon-chip backgrounds/hover borders — use these

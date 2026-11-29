@@ -31,6 +31,7 @@ const sections = [
 // (`spec_defaults`) so the page and the detectors can never disagree about them.
 const STATIC_DEFAULTS = {
   parking_enabled: true, parking_confidence: 35, parking_dwell: 60, parking_move_tolerance: 40,
+  parking_flagged_vehicle_enabled: true,
   smoking_enabled: true, smoking_confidence: 30,
   thief_enabled: true, thief_confidence: 30,
   drinking_enabled: true, drinking_confidence: 35,
@@ -39,12 +40,15 @@ const STATIC_DEFAULTS = {
   disposal_cooldown_dist: 30, disposal_min_area: 0.08, disposal_max_area: 8,
   disposal_ignore_movers: true,
   disposal_warmup_seconds: 5, disposal_recheck_seconds: 10,
+  disposal_recheck_enabled: true,
+  disposal_presence_recheck_seconds: 15, disposal_presence_recheck_enabled: true,
   disposal_owner_radius: 80, disposal_owner_away_seconds: 3,
-  disposal_owner_max_hold: 3, disposal_suspect_confidence: 25,
+  disposal_owner_max_hold: 3,
+  disposal_object_crop_enabled: true,
   evidence_retention_days: 30, evidence_auto_purge: false, show_testing_tools: false, auto_start_detection: false,
   far_mode: true,
   recording_enabled: true, recording_mode: "clip", recording_segment_minutes: 10,
-  recording_retention_days: 7, recording_max_gb: 50, recording_timestamp: true,
+  recording_retention_days: 30, recording_max_gb: 50, recording_timestamp: true,
   vlm_enabled: true, vlm_model: "qwen3-vl:2b-instruct", vlm_model_holdup: "qwen3-vl:4b-instruct", vlm_frames: 8,
 };
 
@@ -85,7 +89,7 @@ function Toggle({ label, desc, value, onChange }) {
     <div className="flex items-center justify-between py-2.5 gap-3">
       <div>
         <div className="text-[15px] font-medium" style={{ color: "var(--foreground)" }}>{label}</div>
-        <div className="text-[13px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>{desc}</div>
+        {desc && <div className="text-[13px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>{desc}</div>}
       </div>
       <button
         onClick={() => onChange(!value)}
@@ -146,19 +150,21 @@ function NumberBox({ value, onChange, min, max, step = 1, unit, width = "w-20" }
 }
 
 // A duration the user can type in seconds or minutes. The value is held in SECONDS by the caller.
-function DurationBox({ seconds, onChange, version }) {
+function DurationBox({ seconds, onChange, version, disabled = false }) {
   const [unit, setUnit] = useState(seconds < 60 ? "sec" : "min");
   const shown = unit === "sec" ? trimNum(seconds) : trimNum(seconds / 60);
   return (
     <>
       <input key={`${version}-${unit}`} type="number" min={0} step={unit === "sec" ? 1 : 0.5} defaultValue={shown}
+        disabled={disabled}
         onChange={(e) => {
           const n = parseFloat(e.target.value);
           if (!Number.isNaN(n) && n > 0) onChange(unit === "sec" ? n : n * 60);
         }}
-        className="w-20 px-2 py-1 rounded-lg text-[14px] outline-none" style={inputStyle} />
-      <select value={unit} onChange={(e) => setUnit(e.target.value)}
-        className="px-1.5 py-1 rounded-lg text-[13px] outline-none" style={inputStyle}>
+        className="w-20 px-2 py-1 rounded-lg text-[14px] outline-none disabled:opacity-50"
+        style={inputStyle} />
+      <select value={unit} onChange={(e) => setUnit(e.target.value)} disabled={disabled}
+        className="px-1.5 py-1 rounded-lg text-[13px] outline-none disabled:opacity-50" style={inputStyle}>
         <option value="sec">sec</option>
         <option value="min">min</option>
       </select>
@@ -372,10 +378,20 @@ export function SystemConfig({ role = "admin" }) {
             </Row>
           </Card>
         }
-        below={<InfoBox color="#ef4444">
+        below={<>
+        <Card title="Flagged vehicle photo"
+          note="A crop of the one vehicle that crossed the threshold is saved alongside the evidence photo, shown as a 'Flagged vehicle' icon beside Object confidence — useful when more than one vehicle is in the no-parking area at once."
+          onReset={() => resetKeys(["parking_flagged_vehicle_enabled"])}>
+          <Toggle label="Save a copy of the flagged vehicle"
+            desc="One extra small photo per report. Turn off to skip it — detection speed is unaffected either way."
+            value={form.parking_flagged_vehicle_enabled}
+            onChange={(v) => set("parking_flagged_vehicle_enabled", v)} />
+        </Card>
+        <InfoBox color="#ef4444">
           The system watches for cars, motorcycles, buses and trucks (tricycles count as motorcycles).
           A vehicle that stays put beyond the set time is flagged as obstructing the road.
-        </InfoBox>}
+        </InfoBox>
+        </>}
       />
     ),
     smoking: (
@@ -465,7 +481,8 @@ export function SystemConfig({ role = "admin" }) {
           "Flag rubbish that is dumped and then left behind.",
           "Minimum bag-recognition score before the system considers an object at all. This detector uses description-based matching rather than trained examples, so a correct match typically scores 15–25% and a far-away one as low as 10% — keep this low. Recognition alone is 40 of 100 points; the rest comes from drop evidence (spot change, person beside it, person leaving).")}
         right={
-          <Card title="Timings" onReset={() => resetKeys(["disposal_static_seconds", "disposal_cooldown"])}>
+          <Card title="Timings" onReset={() => resetKeys(["disposal_static_seconds", "disposal_cooldown",
+                                    "disposal_recheck_enabled", "disposal_presence_recheck_enabled"])}>
             <Row label="Time before it counts as left behind"
               desc="How long an object must sit completely still before it is checked for garbage. Moving objects (people, vehicles) never trigger this. Increase at night to avoid false positives from headlights and shadows."
               differs={differs("disposal_static_seconds")}>
@@ -478,11 +495,27 @@ export function SystemConfig({ role = "admin" }) {
               <DurationBox seconds={form.disposal_cooldown} version={version}
                 onChange={(s) => set("disposal_cooldown", Math.round(s))} />
             </Row>
+            <Toggle label="Recheck rejected objects"
+              desc="When a possible bag fails the bag check, ask again later rather than writing it off for good. Turn off to spend no further model passes on it once rejected — the duration below is then unused."
+              value={form.disposal_recheck_enabled}
+              onChange={(v) => set("disposal_recheck_enabled", v)} />
             <Row label="Wait before checking a rejected object again"
-              desc="After an object fails the bag check, how long before it is re-examined. Useful when a passer-by briefly obscures a real bag."
+              desc="After an object fails the bag check, how long before it is re-examined. Useful when a passer-by briefly obscures a real bag. Has no effect while rechecking is off, above."
               differs={differs("disposal_recheck_seconds")}>
               <DurationBox seconds={form.disposal_recheck_seconds} version={version}
+                disabled={!form.disposal_recheck_enabled}
                 onChange={(s) => set("disposal_recheck_seconds", Math.round(s))} />
+            </Row>
+            <Toggle label="Recheck a confirmed bag's presence"
+              desc="While a confirmed bag is too still for the camera to track directly, periodically re-ask the model whether it's still there. Turn off to ask only once and let the pin run its own 30-minute cap instead — fewer model passes, but a bag that's picked up early is noticed later."
+              value={form.disposal_presence_recheck_enabled}
+              onChange={(v) => set("disposal_presence_recheck_enabled", v)} />
+            <Row label="Wait before re-checking a confirmed bag's presence"
+              desc="How often a confirmed bag that stage 1 can no longer see on its own is re-asked whether it's still there. This is the knob that fires repeatedly while a bag sits through an owner-hold or the collection window — shorter notices a pickup sooner, longer spends fewer model passes. Has no effect while rechecking is off, above."
+              differs={differs("disposal_presence_recheck_seconds")}>
+              <DurationBox seconds={form.disposal_presence_recheck_seconds} version={version}
+                disabled={!form.disposal_presence_recheck_enabled}
+                onChange={(s) => set("disposal_presence_recheck_seconds", Math.round(s))} />
             </Row>
             <Row label="Learn the empty scene for"
               desc="Warm-up time before detection starts. Objects already on the ground at startup are treated as background and ignored."
@@ -549,15 +582,13 @@ export function SystemConfig({ role = "admin" }) {
               onChange={(s) => set("disposal_owner_max_hold", Math.round(s))} />
           </Row>
         </Card>
-        <Card title="Suspect photo"
-          note="A photo of whoever was beside the object is saved at the moment of the drop — not at the moment of the report, which can be minutes later with the scene empty."
-          onReset={() => resetKeys(["disposal_suspect_confidence"])}>
-          <Row label="Person confidence for suspect photo"
-            desc="Minimum confidence to save a suspect photo. Set lower than the detection threshold — a blurry photo is still useful; a missing one is not."
-            differs={differs("disposal_suspect_confidence")}>
-            <NumberBox value={form.disposal_suspect_confidence} min={5} max={90} step={5} unit="%"
-              onChange={(v) => set("disposal_suspect_confidence", v)} />
-          </Row>
+        <Card title="Object crop photo"
+          note="The crop actually handed to the bag check is saved alongside the evidence photo, shown as a 'What the model saw' icon beside Object confidence."
+          onReset={() => resetKeys(["disposal_object_crop_enabled"])}>
+          <Toggle label="Save a copy of what the model was shown"
+            desc="One extra small photo per report. Turn off to skip it — detection speed is unaffected either way."
+            value={form.disposal_object_crop_enabled}
+            onChange={(v) => set("disposal_object_crop_enabled", v)} />
         </Card>
         <Card title="Object size"
           note="Size limits for objects the detector will consider. Raise the minimum if too many small specks or shadows are being flagged."
@@ -632,8 +663,7 @@ export function SystemConfig({ role = "admin" }) {
               desc="When on, each frame is scanned in four sections to catch objects far from the camera. Slower but more sensitive at distance. Turn off when the camera is close to what it watches — runs several times faster."
               value={form.far_mode} differs={differs("far_mode")}
               onChange={(v) => set("far_mode", v)} />
-            <Toggle label="Show testing tools"
-              desc="For testing purposes."
+            <Toggle label="Show Tools"
               value={testingTools} differs={testingTools}
               onChange={(v) => { writeTestingTools(v); setTestingTools(v); }} />
             <Toggle label="Alert sound"

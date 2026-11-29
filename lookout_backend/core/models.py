@@ -298,6 +298,31 @@ class Alert(models.Model):
     # when the cut/buffer save failed.
     raw_video_url = models.URLField(blank=True)
     officers_assigned = models.ManyToManyField(Officer, blank=True, related_name="alerts")
+    # The dispatcher/admin who most recently assigned officers_assigned —
+    # distinct from officers_assigned itself, which is OFFICERS (who attends),
+    # not the dispatching account (who dispatched them). Needed so a
+    # dispatcher's personal counters and Records view can be scoped to "mine"
+    # (AlertViewSet.perform_update sets this; request_reassignment clears it
+    # back to null, same moment officers_assigned empties and
+    # needs_reassignment is set — nobody currently owns the assignment).
+    # SET_NULL, not CASCADE/PROTECT: a deleted dispatcher account should not
+    # take the alert's assignment history down with it.
+    assigned_by = models.ForeignKey(
+        "User", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="assigned_alerts",
+    )
+    # WHEN assigned_by was set — its own field, not reused from reviewed_at.
+    # An officer who later resolves/dismisses their own assignment writes
+    # reviewed_at at that moment, which is a different time than when they
+    # were assigned; Records needs both, not one standing in for the other.
+    assigned_at = models.DateTimeField(null=True, blank=True)
+    # Set when the only/last officer on this alert asks off it (an emergency,
+    # a conflicting call, etc.) — AlertViewSet.request_reassignment. Cleared
+    # the moment anyone is newly assigned again (perform_update). Status goes
+    # back to ACTIVE at the same time, same as a fresh unassigned alert, so
+    # this flag is what tells "nobody has looked at it yet" apart from
+    # "somebody was on it and dropped off" for the dispatcher reading the list.
+    needs_reassignment = models.BooleanField(default=False)
     suspect = models.CharField(max_length=150, blank=True)
     notes = models.TextField(blank=True)
     # --- "likely dropped by" (improper disposal) ---------------------------

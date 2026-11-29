@@ -357,6 +357,10 @@ export interface ApiAlert {
   raw_video_url: string;
   officers_assigned: number[];
   officers_assigned_names: string[];
+  // Set when the officer who was on this alert asked off it and nobody has
+  // been assigned since (request-reassignment/). Cleared server-side the
+  // moment anyone is newly assigned again.
+  needs_reassignment: boolean;
   suspect: string;
   notes: string;
 
@@ -439,6 +443,14 @@ export const updateAlert = (id: number, payload: Partial<ApiAlert>) =>
 // unlike a client-computed read-modify-write PATCH of the full list.
 export const acceptAlert = (id: number) =>
   apiFetch<ApiAlert>(`/alerts/${id}/accept/`, { method: "POST" });
+// Removes the requesting officer from officers_assigned. If that leaves the
+// alert with nobody on it, the server flags needs_reassignment and reverts
+// its status to "active" — no dispatcher approval needed.
+export const requestReassignment = (id: number, reason?: string) =>
+  apiFetch<ApiAlert>(`/alerts/${id}/request-reassignment/`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason ?? "" }),
+  });
 
 export interface ApiViolationType {
   id: number;

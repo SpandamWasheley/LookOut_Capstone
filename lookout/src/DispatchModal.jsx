@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Radio, X, Check, MapPin, AlertTriangle, Search, ArrowLeft } from "lucide-react";
+import { Radio, X, Check, AlertTriangle, Search, ArrowLeft } from "lucide-react";
 import { violationDisplay } from "./constants/violationTypes";
 import { RecordingPlayer, QuietCard, StatusAndConfidenceRow } from "./ViolationModal";
 
@@ -50,7 +50,7 @@ function OfficerRow({ officer, count, isChecked, onToggle }) {
         </div>
         <div className="flex items-center gap-3 mt-0.5">
           <span className="text-[12px] flex items-center gap-1" style={{ color: "var(--muted-foreground)" }}>
-            <MapPin size={9} /> {officer.location}
+            {officer.location}
           </span>
           <span className="text-[12px]" style={{ color: "var(--muted-foreground)", fontFamily: "'DM Mono', monospace" }}>
             {officer.badge}

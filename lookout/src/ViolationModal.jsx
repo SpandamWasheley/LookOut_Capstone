@@ -1032,7 +1032,9 @@ export function StatusCard({ alert }) {
   const found = alert.checklist?.found ?? [];
   const adjusted = alert.checklist?.adjusted_by ?? alert.checklist?.reduced_by ?? [];
   const tag = alert.checklist?.tag;
-  const hasDetails = found.length > 0 || adjusted.length > 0 || !!tag;
+  const isDisposal = resolveViolationType({ code: alert.type }).code === "disposal";
+  const cropUrl = isDisposal ? alert.objectCropImageUrl : "";
+  const hasDetails = found.length > 0 || adjusted.length > 0 || !!tag || !!cropUrl;
   const details = hasDetails && (
     <CardDetails title="Evidence found">
       {tag ? <div className="mb-1 text-[12px] italic" style={{ color: "var(--muted-foreground)" }}>{tag}</div> : null}
@@ -1048,6 +1050,17 @@ export function StatusCard({ alert }) {
           <span className="break-words">Adjusted by: {line}</span>
         </div>
       ))}
+      {cropUrl && (
+        <div className="mt-2 pt-2" style={{ borderTop: "1px solid var(--border)" }}>
+          <div className="mb-1 text-[12px]" style={{ color: "var(--muted-foreground)" }}>
+            Looks like dumped rubbish — what the model was shown:
+          </div>
+          <a href={cropUrl} target="_blank" rel="noreferrer">
+            <img src={cropUrl} alt="The crop handed to the zero-shot bag check"
+              loading="lazy" className="w-full rounded-lg" style={{ border: "1px solid var(--border)" }} />
+          </a>
+        </div>
+      )}
     </CardDetails>
   );
   return (
@@ -1542,7 +1555,8 @@ function TimelineBody({ alert }) {
   }
   const rows = [detected, ...events].sort((a, b) => new Date(a.t) - new Date(b.t));
   const colorOf = (r) => (r.kind === "status" ? levelColor(r.label) : r.kind === "dismissed" || r.label.startsWith("Dismissed") ? "#e11d48"
-    : r.kind === "resolved" || r.label.startsWith("Resolved") ? "#059669" : r.kind === "assigned" ? "#3b82f6" : "var(--muted-foreground)");
+    : r.kind === "resolved" || r.label.startsWith("Resolved") ? "#059669" : r.kind === "assigned" ? "#3b82f6"
+    : r.kind === "reassignment_requested" ? "#f97316" : "var(--muted-foreground)");
   return (
     <>
       <div className="text-[13px] mb-2 font-medium" style={{ color: "var(--foreground)" }}>Timeline</div>
@@ -1621,7 +1635,13 @@ export function ViolationModal({
         Assigned officers {assignedOfficerNames.length > 0 && `(${assignedOfficerNames.length})`}
       </div>
       {assignedOfficerNames.length === 0 ? (
-        <div className="text-[15px]" style={{ color: "var(--muted-foreground)" }}>None assigned</div>
+        alert.needsReassignment ? (
+          <div className="flex items-center gap-1.5 text-[15px] font-semibold" style={{ color: "#f97316" }}>
+            <AlertTriangle size={13} /> Needs Reassignment
+          </div>
+        ) : (
+          <div className="text-[15px]" style={{ color: "var(--muted-foreground)" }}>None assigned</div>
+        )
       ) : (
         <div className="flex items-center gap-1.5 text-[15px]">
           <Shield size={10} style={{ color: "#10b981", flexShrink: 0 }} />
@@ -1746,14 +1766,11 @@ export function ViolationModal({
 
               <div className="flex flex-col gap-3 min-w-0">
                 <QuietCard label="Camera" value={alert.cameraZone || alert.cameraAddress || "—"} />
-                {resolveViolationType({ code: alert.type }).code === "disposal" ? (
-                  <div className="grid grid-cols-2 gap-3 items-stretch">
-                    <StatusCard alert={alert} testingTools={testingTools} />
-                    {officersCard}
-                  </div>
-                ) : (
-                  <StatusAndConfidenceRow alert={alert} testingTools={testingTools} />
-                )}
+                {/* Disposal used to special-case this into Status+Assigned
+                    officers, dropping Object confidence (the zero-shot bag
+                    score) entirely. It now takes the same Status+Confidence
+                    row every other detector gets, same as Parking. */}
+                <StatusAndConfidenceRow alert={alert} testingTools={testingTools} />
                 {/* Null (not merely empty) means this violation has no AI checker
                     at all — parking, whose rule is a measurement with nothing for
                     a vision model to adjudicate. Drawing "AI context unavailable"
@@ -1779,11 +1796,17 @@ export function ViolationModal({
                 {testingTools && !["parking", "disposal"].includes(resolveViolationType({ code: alert.type }).code) && (
                   <ScoreBreakdown alert={alert} />
                 )}
-                {resolveViolationType({ code: alert.type }).code !== "disposal" && (
+                {resolveViolationType({ code: alert.type }).code !== "disposal" ? (
                   <div className="grid grid-cols-2 gap-3">
                     <QuietCard label="Detected object" value={alert.suspect || "—"} />
                     {officersCard}
                   </div>
+                ) : (
+                  // "Detected object" doesn't apply here — disposal's
+                  // object confidence is already shown above, from the bag
+                  // check, not a person/vehicle class. Assigned officers
+                  // still needs a home now that it isn't paired with Status.
+                  <div>{officersCard}</div>
                 )}
               </div>
             </div>
