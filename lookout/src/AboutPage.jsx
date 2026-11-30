@@ -5,7 +5,7 @@ import { Cigarette, Beer, Car, Siren, Trash2, ShieldCheck, Lock, Users, Info } f
 
 const STUDY_TITLE = "LookOut: A Computer Vision-Based System for Detecting Selected Barangay Ordinance Violations with Automated Barangay Authority Response in Zamboanga City";   // TODO: replace with the full study title
 const TAGLINE =
-  "LookOut watches a camera feed or footage for five violations. It then detects possible violations and proposes an alert " +
+  "LookOut watches a camera feed or footage for five infractions. It then detects possible violations and proposes an alert " +
   "for an officer to review. It never decides on its own.";
 const VERSION = "Version 1.0";
 const TEAM = [

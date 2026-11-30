@@ -509,8 +509,8 @@ function ViolatorDetail({ violator, onBack, onMerged, canDelete = false }) {
         open={!!deleteTarget}
         title="Delete this record?"
         body={citations.length <= 1
-          ? "This is the violator's only record, so they will be removed from the Violator Log too. This cannot be undone."
-          : "The violator stays in the Violator Log with their other records. This cannot be undone."}
+          ? "This is the violator's only record, so they will be removed from the Logs too. This cannot be undone."
+          : "The violator stays in the Logs with their other records. This cannot be undone."}
         confirmLabel="Yes, delete"
         tone="#ef4444"
         onConfirm={handleDelete}
@@ -787,8 +787,8 @@ export function ResidentLog({ alerts = [], onOpenAlerts = () => {}, role }) {
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <div className="flex items-center justify-between px-6 h-14 flex-shrink-0" style={{ borderBottom: "1px solid var(--border)" }}>
-        <h1 className="text-xl font-bold" style={{ color: "var(--foreground)" }}>Violator Log</h1>
-        {/* The "on record" tally that used to sit here is the "Total violators"
+        <h1 className="text-xl font-bold" style={{ color: "var(--foreground)" }}>Logs</h1>
+        {/* The "on record" tally that used to sit here is the "Total Individuals"
             figure in the summary row immediately below, so this is the bell
             instead: what is still waiting to be reviewed. */}
         <NotificationBell alerts={alerts} onOpenAlerts={onOpenAlerts} />
@@ -799,7 +799,7 @@ export function ResidentLog({ alerts = [], onOpenAlerts = () => {}, role }) {
         <div className="flex flex-wrap flex-shrink-0 rounded-xl overflow-hidden" style={{ background: "var(--card)", border: "1px solid var(--border)" }}>
           <div className="flex-1 min-w-[140px] px-4 py-3" style={{ borderTop: "2px solid var(--avatar-0-text)", borderRight: "1px solid var(--border)" }}>
             <div className="flex items-center gap-1.5 text-[12px] uppercase tracking-wide font-semibold" style={{ color: "var(--muted-foreground)" }}>
-              <Users size={11} style={{ color: "var(--avatar-0-text)" }} /> Total violators
+              <Users size={11} style={{ color: "var(--avatar-0-text)" }} /> Total Individuals
             </div>
             <div className="text-lg font-bold tabular-nums mt-1" style={{ color: "var(--foreground)" }}>{totalViolators}</div>
           </div>

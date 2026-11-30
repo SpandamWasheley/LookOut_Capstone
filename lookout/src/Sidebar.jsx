@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import {
   LayoutDashboard, Camera, Bell, Settings,
   ChevronLeft, ChevronRight, LogOut, Shield,
-  Archive, TrendingUp, Sun, Moon, PlayCircle, Info,
+  Archive, FileText, Sun, Moon, PlayCircle, Info,
 } from "lucide-react";
 import { LookOutMark } from "./LookOutMark";
 
@@ -14,7 +14,7 @@ const navGroups = [
       { id: "cameras",    label: "Feeds",         icon: Camera,          roles: ["admin", "dispatcher", "both"] },
       { id: "alerts",     label: "Violations",   icon: Bell,            roles: ["admin", "dispatcher", "both"] },
       { id: "records",    label: "Records",      icon: Archive,         roles: ["admin", "dispatcher", "both"] },
-      { id: "residentlog",label: "Violator Log", icon: TrendingUp,      roles: ["admin", "dispatcher"] },
+      { id: "residentlog",label: "Logs", icon: FileText,      roles: ["admin", "dispatcher"] },
     ],
   },
   {
@@ -144,9 +144,10 @@ export function Sidebar({ activeView, onViewChange, activeRole, onRoleChange, al
                     <button
                       onClick={() => onViewChange(item.id)}
                       title={collapsed ? item.label : undefined}
-                      className="w-full flex items-center gap-2.5 transition-all duration-150 rounded-lg"
+                      className="w-full flex items-center transition-all duration-150 rounded-lg"
                       style={{
                         padding: collapsed ? "8px 0" : "8px 12px",
+                        gap: collapsed ? 0 : 10,
                         justifyContent: collapsed ? "center" : "flex-start",
                         color: isActive ? activeColor : mutedColor,
                         background: isActive ? activeBg : "transparent",
@@ -163,9 +164,12 @@ export function Sidebar({ activeView, onViewChange, activeRole, onRoleChange, al
                           </span>
                         )}
                       </div>
-                      {!collapsed && (
-                        <span className="text-[15px] font-medium flex-1 text-left">{item.label}</span>
-                      )}
+                      <span
+                        className="text-[15px] font-medium flex-1 text-left whitespace-nowrap overflow-hidden transition-opacity duration-300"
+                        style={{ opacity: collapsed ? 0 : 1, maxWidth: collapsed ? 0 : 160 }}
+                      >
+                        {item.label}
+                      </span>
                       {showBadge && !collapsed && (
                         <span
                           className="ml-auto text-[12px] font-bold w-5 h-5 rounded-full flex items-center justify-center"
@@ -188,8 +192,9 @@ export function Sidebar({ activeView, onViewChange, activeRole, onRoleChange, al
         <button
           onClick={() => onViewChange("about")}
           title="About LookOut"
-          className="w-full flex items-center gap-2 rounded-md py-2 px-2 transition-all duration-150"
+          className="w-full flex items-center rounded-md py-2 px-2 transition-all duration-150"
           style={{
+            gap: collapsed ? 0 : 8,
             justifyContent: collapsed ? "center" : "flex-start",
             color: activeView === "about" ? activeColor : mutedColor,
             background: activeView === "about" ? activeBg : "transparent",
@@ -201,31 +206,46 @@ export function Sidebar({ activeView, onViewChange, activeRole, onRoleChange, al
           }}
         >
           <Info size={14} className="flex-shrink-0" />
-          {!collapsed && <span className="text-[15px] font-medium">About</span>}
+          <span
+            className="text-[15px] font-medium whitespace-nowrap overflow-hidden transition-opacity duration-300"
+            style={{ opacity: collapsed ? 0 : 1, maxWidth: collapsed ? 0 : 160 }}
+          >
+            About
+          </span>
         </button>
 
         <button
           onClick={() => setIsLight((v) => !v)}
           title={isLight ? "Switch to dark mode" : "Switch to light mode"}
-          className="w-full flex items-center gap-2 rounded-md py-2 px-2 transition-all duration-150"
-          style={{ justifyContent: collapsed ? "center" : "flex-start", color: mutedColor, background: "transparent" }}
+          className="w-full flex items-center rounded-md py-2 px-2 transition-all duration-150"
+          style={{ gap: collapsed ? 0 : 8, justifyContent: collapsed ? "center" : "flex-start", color: mutedColor, background: "transparent" }}
           onMouseEnter={(e) => { e.currentTarget.style.background = activeBg; e.currentTarget.style.color = activeColor; }}
           onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = mutedColor; }}
         >
           {isLight ? <Moon size={14} className="flex-shrink-0" /> : <Sun size={14} className="flex-shrink-0" />}
-          {!collapsed && <span className="text-[15px] font-medium">{isLight ? "Dark mode" : "Light mode"}</span>}
+          <span
+            className="text-[15px] font-medium whitespace-nowrap overflow-hidden transition-opacity duration-300"
+            style={{ opacity: collapsed ? 0 : 1, maxWidth: collapsed ? 0 : 160 }}
+          >
+            {isLight ? "Dark mode" : "Light mode"}
+          </span>
         </button>
 
         <button
           onClick={onLogout}
           title="Sign out"
-          className="w-full flex items-center gap-2 rounded-md py-2 px-2 transition-all duration-150"
-          style={{ justifyContent: collapsed ? "center" : "flex-start", color: mutedColor }}
+          className="w-full flex items-center rounded-md py-2 px-2 transition-all duration-150"
+          style={{ gap: collapsed ? 0 : 8, justifyContent: collapsed ? "center" : "flex-start", color: mutedColor }}
           onMouseEnter={(e) => { e.currentTarget.style.color = "#ef4444"; e.currentTarget.style.background = "rgba(239,68,68,0.12)"; }}
           onMouseLeave={(e) => { e.currentTarget.style.color = mutedColor; e.currentTarget.style.background = "transparent"; }}
         >
           <LogOut size={14} className="flex-shrink-0" />
-          {!collapsed && <span className="text-[15px] font-medium">Sign out</span>}
+          <span
+            className="text-[15px] font-medium whitespace-nowrap overflow-hidden transition-opacity duration-300"
+            style={{ opacity: collapsed ? 0 : 1, maxWidth: collapsed ? 0 : 160 }}
+          >
+            Sign out
+          </span>
         </button>
       </div>
     </aside>
