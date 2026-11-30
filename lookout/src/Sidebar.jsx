@@ -14,7 +14,7 @@ const navGroups = [
       { id: "cameras",    label: "Feeds",         icon: Camera,          roles: ["admin", "dispatcher", "both"] },
       { id: "alerts",     label: "Violations",   icon: Bell,            roles: ["admin", "dispatcher", "both"] },
       { id: "records",    label: "Records",      icon: Archive,         roles: ["admin", "dispatcher", "both"] },
-      { id: "residentlog",label: "Logs", icon: FileText,      roles: ["admin", "dispatcher"] },
+      { id: "residentlog",label: "Individuals", icon: FileText,      roles: ["admin", "dispatcher"] },
     ],
   },
   {

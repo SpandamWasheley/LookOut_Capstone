@@ -787,7 +787,7 @@ export function ResidentLog({ alerts = [], onOpenAlerts = () => {}, role }) {
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <div className="flex items-center justify-between px-6 h-14 flex-shrink-0" style={{ borderBottom: "1px solid var(--border)" }}>
-        <h1 className="text-xl font-bold" style={{ color: "var(--foreground)" }}>Logs</h1>
+        <h1 className="text-xl font-bold" style={{ color: "var(--foreground)" }}>Individuals</h1>
         {/* The "on record" tally that used to sit here is the "Total Individuals"
             figure in the summary row immediately below, so this is the bell
             instead: what is still waiting to be reviewed. */}
