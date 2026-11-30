@@ -105,3 +105,12 @@ export const edgeCameraNote = (key, label) =>
 // older job whose detector has since been removed still renders.
 export const detectionLabel = (key) =>
   DETECTION_TYPES.find((t) => t.key === key)?.label ?? key;
+
+// The colour a detector is NAMED after, for drawing its name in that colour
+// ("Green" in green). Black falls back to the theme's text colour: #18181b
+// would vanish on the dark theme's card, and in the light theme the text
+// colour already is black.
+export const detectionColor = (key) => {
+  if (key === "everything") return "var(--foreground)";
+  return DETECTION_TYPES.find((t) => t.key === key)?.color ?? "var(--foreground)";
+};

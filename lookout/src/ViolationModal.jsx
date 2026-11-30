@@ -1444,24 +1444,70 @@ function splitDismissNotes(raw) {
 // Short chip label: "False positive — no violation present" -> "False positive".
 const reasonChip = (r) => r.split(/\s[—/]\s/)[0];
 
+// Full dismissal note, read in a small modal rather than expanding the card in place
+// (the card lives in the narrow sidebar column, so letting it grow pushes every other
+// card below it down and the layout jumps around).
+function DismissNoteModal({ note, onClose }) {
+  return (
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl"
+        style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-4 py-3"
+          style={{ borderBottom: "1px solid var(--border)" }}>
+          <div className="flex items-center gap-2">
+            <MessageSquare size={13} style={{ color: "var(--muted-foreground)" }} />
+            <span className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>
+              Dismissal note
+            </span>
+          </div>
+          <button onClick={onClose} className="p-1 rounded-lg"
+            style={{ color: "var(--muted-foreground)", background: "var(--secondary)" }}>
+            <X size={13} />
+          </button>
+        </div>
+        <div className="px-4 py-3 text-[13px] leading-relaxed break-words max-h-[60vh] overflow-y-auto"
+          style={{ color: "var(--foreground)" }}>
+          {note}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function DismissedBanner({ alert, onReopen }) {
-  const [open, setOpen] = useState(false);
+  const [showNote, setShowNote] = useState(false);
   const { reason, note } = splitDismissNotes(alert.notes);
   const by = alert.reviewedBy ? `by ${alert.reviewedBy}` : "";
   const when = whenText(alert.reviewedAt);
   const long = note.length > 110;
   return (
-    <div className="flex items-start gap-3 w-full rounded-xl px-4 py-3 mb-5"
+    <div className="flex items-start gap-3 w-full rounded-xl px-4 py-3"
       style={{ background: "rgba(100,116,139,0.14)", border: "1px solid rgba(100,116,139,0.35)" }}>
       <Archive size={18} className="flex-shrink-0 mt-0.5" style={{ color: "var(--muted-foreground)" }} />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[15px] font-semibold" style={{ color: "var(--foreground)" }}>Dismissed</span>
-          {reason && (
-            <span className="text-[12px] px-2 py-0.5 rounded-md"
-              style={{ border: "1px solid var(--border)", color: "var(--foreground)" }}>
-              {reasonChip(reason)}
-            </span>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[15px] font-semibold" style={{ color: "var(--foreground)" }}>Dismissed</span>
+            {reason && (
+              <span className="text-[12px] px-2 py-0.5 rounded-md"
+                style={{ border: "1px solid var(--border)", color: "var(--foreground)" }}>
+                {reasonChip(reason)}
+              </span>
+            )}
+          </div>
+          {onReopen && (
+            <button onClick={onReopen}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium flex-shrink-0"
+              style={{ background: "var(--secondary)", color: "var(--foreground)", border: "1px solid var(--border)" }}>
+              <RotateCcw size={12} /> Reopen
+            </button>
           )}
         </div>
         {note && (
@@ -1469,13 +1515,13 @@ function DismissedBanner({ alert, onReopen }) {
             style={{ background: "rgba(255,255,255,0.55)" }}>
             <MessageSquare size={13} className="flex-shrink-0 mt-1" style={{ color: "var(--muted-foreground)" }} />
             <div className="min-w-0 text-[13px] leading-relaxed break-words" style={{ color: "var(--foreground)" }}>
-              <div style={open ? undefined : { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+              <div style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
                 {note}
               </div>
               {long && (
-                <button type="button" onClick={() => setOpen((v) => !v)}
+                <button type="button" onClick={() => setShowNote(true)}
                   className="text-[12px] mt-0.5 underline" style={{ color: "#3b82f6" }}>
-                  {open ? "Show less" : "Show more"}
+                  Show more
                 </button>
               )}
             </div>
@@ -1487,13 +1533,7 @@ function DismissedBanner({ alert, onReopen }) {
           </div>
         )}
       </div>
-      {onReopen && (
-        <button onClick={onReopen}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium flex-shrink-0"
-          style={{ background: "var(--secondary)", color: "var(--foreground)", border: "1px solid var(--border)" }}>
-          <RotateCcw size={12} /> Reopen
-        </button>
-      )}
+      {showNote && <DismissNoteModal note={note} onClose={() => setShowNote(false)} />}
     </div>
   );
 }
@@ -1502,7 +1542,7 @@ function ResolvedBanner({ alert, onReopen }) {
   const by = alert.reviewedBy ? `by ${alert.reviewedBy}` : "";
   const when = whenText(alert.reviewedAt);
   return (
-    <div className="flex items-start gap-3 w-full rounded-xl px-4 py-3 mb-5"
+    <div className="flex items-start gap-3 w-full rounded-xl px-4 py-3"
       style={{ background: "rgba(16,185,129,0.16)", border: "1px solid rgba(16,185,129,0.4)" }}>
       <CheckCircle size={18} className="flex-shrink-0 mt-0.5" style={{ color: "#059669" }} />
       <div className="min-w-0 flex-1">
@@ -1758,13 +1798,13 @@ export function ViolationModal({
           {/* Body: ONE scrolling area. Evidence ~60% on the left, cards ~40% on the right; on a
               narrow screen the video is on top and the cards stack below it. */}
           <div className="overflow-y-auto flex-1 p-6">
-            {closed && <ClosedBanner alert={alert} onReopen={canReopen ? () => setConfirmReopen(true) : undefined} />}
             <div className="grid grid-cols-1 lg:grid-cols-[60fr_40fr] gap-5 items-start">
               <div className="min-w-0">
                 <RecordingPlayer alert={alert} timeline testingTools={testingTools} />
               </div>
 
               <div className="flex flex-col gap-3 min-w-0">
+                {closed && <ClosedBanner alert={alert} onReopen={canReopen ? () => setConfirmReopen(true) : undefined} />}
                 <QuietCard label="Camera" value={alert.cameraZone || alert.cameraAddress || "—"} />
                 {/* Disposal used to special-case this into Status+Assigned
                     officers, dropping Object confidence (the zero-shot bag

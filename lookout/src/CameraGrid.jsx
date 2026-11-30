@@ -9,7 +9,7 @@ import { EdgeEditorModal } from "./EdgeEditorModal";
 import { CameraStreamModal } from "./CameraStreamModal";
 import { RecordingsModal } from "./RecordingsModal";
 import { NoticeDialog } from "./ConfirmDialog";
-import { detectionLabel } from "./constants/detectionTypes";
+import { detectionColor } from "./constants/detectionTypes";
 
 // Polls a live camera's snapshot proxy and returns the latest frame as an
 // object URL, or null for a non-live camera. Object URLs are revoked as they're
@@ -188,12 +188,15 @@ function DetectionJobsPanel({ jobs, onDismiss, onCancel }) {
           <div key={job.id} className="rounded-xl shadow-xl px-3.5 py-3"
             style={{ background: "var(--card)", border: "1px solid var(--border)" }}>
             <div className="flex items-start gap-2.5">
+              {/* While running, the spinner carries the detector's colour (Green =
+                  waste, Pink = merged...) in place of its name; a finished job
+                  keeps its status colour. */}
               <Icon size={15} className={cfg.spin ? "animate-spin" : ""}
-                style={{ color: cfg.color, flexShrink: 0, marginTop: 1 }} />
+                style={{ color: cfg.spin ? detectionColor(job.violationType) : cfg.color, flexShrink: 0, marginTop: 1 }} />
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[14px] font-semibold capitalize" style={{ color: "var(--foreground)" }}>
-                    {detectionLabel(job.violationType)} test
+                    Test
                   </span>
                   {job.status === "running" && onCancel ? (
                     <button onClick={() => onCancel(job.id)} className="flex-shrink-0"
