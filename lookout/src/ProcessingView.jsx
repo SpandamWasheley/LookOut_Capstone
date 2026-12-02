@@ -106,7 +106,8 @@ export function ProcessingView({ fetchState, testingTools = false, title = "Proc
   const fh = data?.frame_h || 9;
   // The region the detector is judging against, in frame pixels. Only parking
   // publishes one; everything else leaves it null and draws nothing.
-  const area = data?.area ?? [];
+  // Disposal may publish several ("areas"); everything else publishes one.
+  const areas = (data?.areas ?? (data?.area ? [data.area] : [])).filter((a) => a?.length >= 3);
   const waiting = !data?.available;
   const stale = data?.available && data.age > 10;
 
@@ -148,12 +149,14 @@ export function ProcessingView({ fetchState, testingTools = false, title = "Proc
                 wrong part of the street looked identical to a broken detector.
                 viewBox is the frame's own pixel space, so this lines up with
                 the boxes above without any scaling of its own. */}
-            {!waiting && area.length >= 3 && (
+            {!waiting && areas.length > 0 && (
               <svg className="absolute inset-0 w-full h-full pointer-events-none"
                 viewBox={`0 0 ${fw} ${fh}`} preserveAspectRatio="none" aria-hidden="true">
-                <polygon points={area.map(([x, y]) => `${x},${y}`).join(" ")}
-                  fill="rgba(255,191,0,0.12)" stroke="#ffbf00"
-                  strokeWidth={Math.max(2, fw / 400)} strokeLinejoin="round" />
+                {areas.map((area, i) => (
+                  <polygon key={i} points={area.map(([x, y]) => `${x},${y}`).join(" ")}
+                    fill="rgba(255,191,0,0.12)" stroke="#ffbf00"
+                    strokeWidth={Math.max(2, fw / 400)} strokeLinejoin="round" />
+                ))}
               </svg>
             )}
             {!waiting && drawn.map((e) => e.box && (

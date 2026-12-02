@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   X, Loader2, FileVideo, AlertTriangle, Save, WifiOff, Wand2, Info,
-  Car, Trash2, Undo2, Maximize2, Minimize2,
+  Car, Trash2, Undo2, Maximize2, Minimize2, Plus,
 } from "lucide-react";
 import {
   getCameraSnapshotUrl, uploadCameraEdgeFrame, updateCamera,
@@ -43,7 +43,7 @@ const ZONES = [
     label: "Waste",
     section: "Waste area",
     traceLabel: "Trace area",
-    tip: "Outline where rubbish gets dumped: kerb, footpath, corners. Drag to move a point, right-click to remove. Optional; if left empty, it's auto-traced.",
+    tip: "Outline where rubbish gets dumped: kerb, footpath, corners. Use New area for each separate place, e.g. the left and right pavements. Drag to move a point, right-click to remove. Optional; if left empty, it's auto-traced.",
   },
 ];
 
@@ -116,6 +116,10 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
   const [disposalPrefill, setDisposalPrefill] = useState([]);
   const [disposalSpec, setDisposalSpec] = useState({});
   const [disposalPoints, setDisposalPoints] = useState(0);
+  // Waste may have several areas (both pavements of one street): the canvas
+  // reports each one's point count, which is selected, and whether any is
+  // half-drawn. See EdgeCanvas's onChange.
+  const [disposalMeta, setDisposalMeta] = useState({ counts: [], active: 0, incomplete: false, complete: 0 });
   // What each canvas first reported, to tell "edited" from "just opened".
   const [parkingInitial, setParkingInitial] = useState(null);
   const [disposalInitial, setDisposalInitial] = useState(null);
@@ -225,12 +229,19 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
       legacyKerbs,
     });
 
-    // The disposal area is the "disposal" entry of the same `edges` object,
-    // drawn at the same frame size as the road, so it scales the same way.
-    const disposalZone = Object.values(stored).find(
-      (spec) => spec && spec.type === "disposal" && Array.isArray(spec.points) && spec.points.length >= 3,
-    );
-    setDisposalPrefill(disposalZone ? scale(disposalZone.points) : []);
+    // The disposal areas are the "disposal"-typed entries of the same `edges`
+    // object ("disposal", "disposal_2", ...), drawn at the same frame size as
+    // the road, so they scale the same way. Ordered as the backend reads them
+    // (core/zones.disposal_polygons) so "Area 2" here is area 2 there.
+    const areaOrder = (key) => {
+      const n = Number(String(key).split("_").pop());
+      return Number.isInteger(n) ? n : 1;
+    };
+    const disposalZones = Object.entries(stored)
+      .filter(([, spec]) => spec && spec.type === "disposal" && Array.isArray(spec.points) && spec.points.length >= 3)
+      .sort(([a], [b]) => areaOrder(a) - areaOrder(b))
+      .map(([, spec]) => scale(spec.points));
+    setDisposalPrefill(disposalZones);
   };
 
   // Try a live snapshot first; fall back to "upload a clip" if the camera
@@ -359,7 +370,7 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
   // which the server turns into "parking off" / "disposal watches the whole frame"). Only a half-drawn
   // one or two points blocks Save, because that would silently be saved as an empty area.
   const shapeOk = (n) => n === 0 || n >= 3;
-  const halfDrawn = !shapeOk(edgePoints) || !shapeOk(disposalPoints);
+  const halfDrawn = !shapeOk(edgePoints) || disposalMeta.incomplete;
   const savable = (parkingDirty || disposalDirty) && !halfDrawn;
 
   const handleSave = async () => {
@@ -436,10 +447,12 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
   // presses to recover -- if the operator even notices which area went.
   const requestClear = () => {
     if (!activeCount) return;
+    const manyWaste = active.key === "disposal" && wasteAreaCount > 1;
     setPending({
-      title: `Clear the ${active.key === "disposal" ? "rubbish area" : "road zone"}?`,
+      title: `Clear the ${active.key === "disposal" ? (manyWaste ? "rubbish areas" : "rubbish area") : "road zone"}?`,
       body: `This removes all ${activeCount} point${activeCount === 1 ? "" : "s"}`
-        + ` from the ${active.label.toLowerCase()} and leaves the other area alone.`
+        + (manyWaste ? ` across all ${wasteAreaCount} waste areas` : ` from the ${active.label.toLowerCase()}`)
+        + ` and leaves the ${active.key === "disposal" ? "road zone" : "waste areas"} alone.`
         + " Nothing is saved until you press Save zones.",
       confirmLabel: "Clear it",
       cancelLabel: "Keep mine",
@@ -472,6 +485,18 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
   const active = ZONES.find((zone) => zone.key === tab) ?? ZONES[0];
   const activeActions = tab === "disposal" ? disposalActions : parkingActions;
   const activeCount = tab === "disposal" ? disposalPoints : edgePoints;
+  // Waste areas actually holding points, and whether the selected one is
+  // finished enough to start another (the canvas refuses otherwise).
+  const wasteAreaCount = disposalMeta.counts.filter((n) => n > 0).length;
+  const wasteSelectedCount = disposalMeta.counts[disposalMeta.active] ?? 0;
+  const canAddWasteArea = wasteSelectedCount >= 3 || disposalMeta.counts.some((n) => n === 0);
+  // The status line beside each zone's selector.
+  const zoneStatus = (key, compact) => {
+    if (key === "disposal" && wasteAreaCount > 1) return `${wasteAreaCount} areas`;
+    const n = key === "disposal" ? disposalPoints : edgePoints;
+    if (!n) return compact ? "—" : "Not set";
+    return compact ? `${n}pt` : `${n} pt${n === 1 ? "" : "s"}`;
+  };
 
   // Expanded, the picture is capped at EXPANDED_FIT and its column is wider
   // than that cap allows, so the wrapper is capped to the same width: the
@@ -499,7 +524,6 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
             {/* Zone type pills */}
             {ZONES.map((zone) => {
               const on = tab === zone.key;
-              const count = zone.key === "disposal" ? disposalPoints : edgePoints;
               const ZIcon = zone.icon;
               return (
                 <button key={zone.key} onClick={() => setTab(zone.key)}
@@ -512,12 +536,32 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
                   <ZIcon size={12} />
                   {zone.label}
                   <span style={{ opacity: 0.6, fontSize: "11px" }}>
-                    {count ? `${count}pt` : "—"}
+                    {zoneStatus(zone.key, true)}
                   </span>
                 </button>
               );
             })}
             <div className="h-4 w-px flex-shrink-0 mx-1" style={{ background: "rgba(255,255,255,0.1)" }} />
+            {/* Waste only: the areas, and starting another */}
+            {tab === "disposal" && disposalMeta.counts.length > 1 && disposalMeta.counts.map((n, i) => (
+              <button key={i} onClick={() => disposalActions.current?.selectArea?.(i)}
+                className="px-2 py-1.5 rounded-lg text-[12px] font-medium"
+                style={{
+                  background: i === disposalMeta.active ? "rgba(34,197,94,0.25)" : "rgba(255,255,255,0.05)",
+                  color: i === disposalMeta.active ? "#fff" : "rgba(255,255,255,0.45)",
+                  border: `1px solid ${i === disposalMeta.active ? "rgba(34,197,94,0.6)" : "rgba(255,255,255,0.1)"}`,
+                }}>
+                {i + 1}
+              </button>
+            ))}
+            {tab === "disposal" && (
+              <button onClick={() => disposalActions.current?.newArea?.()} disabled={!canAddWasteArea}
+                title={canAddWasteArea ? "Start another waste area" : "Finish this area (3+ points) first"}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-30"
+                style={{ background: "rgba(255,255,255,0.05)", color: "rgba(255,255,255,0.7)", border: "1px solid rgba(255,255,255,0.1)" }}>
+                <Plus size={11} /> New area
+              </button>
+            )}
             {/* Undo / Clear */}
             <button onClick={() => activeActions.current?.undo?.()} disabled={!activeCount}
               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-30"
@@ -700,10 +744,11 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
                       showThresholds={false}
                       maxHeight={fitHeight}
                       actionsRef={disposalActions}
-                      onChange={(spec, can, count) => {
+                      onChange={(spec, can, count, meta) => {
                         setDisposalInitial((prev) => prev ?? JSON.stringify(spec));
                         setDisposalSpec(spec);
                         setDisposalPoints(count);
+                        if (meta) setDisposalMeta(meta);
                       }}
                     />
                   </div>
@@ -731,7 +776,6 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
                   <div className="space-y-1.5">
                     {ZONES.map((zone) => {
                       const on = tab === zone.key;
-                      const count = zone.key === "disposal" ? disposalPoints : edgePoints;
                       const Icon = zone.icon;
                       return (
                         <button key={zone.key} onClick={() => setTab(zone.key)}
@@ -744,7 +788,7 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
                           <Icon size={14} className="flex-shrink-0" />
                           <span className="flex-1 text-left">{zone.label}</span>
                           <span className="text-[12px]" style={{ opacity: 0.7 }}>
-                            {count ? `${count} pt${count === 1 ? "" : "s"}` : "Not set"}
+                            {zoneStatus(zone.key, false)}
                           </span>
                         </button>
                       );
@@ -798,6 +842,42 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
                       <Trash2 size={13} /> Clear
                     </button>
                   </div>
+
+                  {/* Waste only: ONE fixed-height row however many areas there
+                      are -- a dropdown to pick which area is being edited, a
+                      remove button and New area. A street has two pavements
+                      and rubbish is left on both, while one polygon around
+                      both would also take in the road between them. A list of
+                      rows grew the modal with every area. */}
+                  {tab === "disposal" && (
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={disposalMeta.active}
+                        onChange={(e) => disposalActions.current?.selectArea?.(Number(e.target.value))}
+                        aria-label="Waste area being edited"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl text-[13px] font-medium outline-none"
+                        style={{ background: "var(--secondary)", color: "var(--foreground)", border: "1px solid #22c55e" }}>
+                        {disposalMeta.counts.map((n, i) => (
+                          <option key={i} value={i}>
+                            Area {i + 1} — {n ? `${n} pt${n === 1 ? "" : "s"}` : "empty"}
+                          </option>
+                        ))}
+                      </select>
+                      <button onClick={() => disposalActions.current?.removeArea?.()}
+                        disabled={!wasteSelectedCount && disposalMeta.counts.length < 2}
+                        title="Remove this area" aria-label="Remove this area"
+                        className="p-2 rounded-xl disabled:opacity-40"
+                        style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}>
+                        <X size={14} />
+                      </button>
+                      <button onClick={() => disposalActions.current?.newArea?.()} disabled={!canAddWasteArea}
+                        title={canAddWasteArea ? "Start another area" : "Finish this area (3+ points) first"}
+                        className="flex items-center gap-1 px-3 py-2 rounded-xl text-[13px] font-medium disabled:opacity-40 flex-shrink-0"
+                        style={{ background: "var(--secondary)", color: "var(--foreground)", border: "1px solid var(--border)" }}>
+                        <Plus size={13} /> New
+                      </button>
+                    </div>
+                  )}
 
                   {/* A trace's outcome belongs to the area that asked for it. */}
                   {traceNote && traceFor === active.kind && (
@@ -908,10 +988,12 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
           screen and only one of them is being replaced. */}
       <ConfirmDialog
         open={!!confirmKind}
-        title={`Replace the ${confirmKind === "disposal" ? "rubbish area" : "road zone"}?`}
+        title={`Replace the ${confirmKind === "disposal" ? (wasteAreaCount > 1 ? "rubbish areas" : "rubbish area") : "road zone"}?`}
         body={(() => {
           const n = confirmKind === "disposal" ? disposalPoints : edgePoints;
-          const where = confirmKind === "disposal" ? "rubbish area" : "road zone";
+          const where = confirmKind === "disposal"
+            ? (wasteAreaCount > 1 ? `${wasteAreaCount} rubbish areas` : "rubbish area")
+            : "road zone";
           return `Tracing throws away the ${n} point${n === 1 ? "" : "s"} drawn on the ${where}`
             + " and puts its own there instead. Nothing is saved until you press Save zones,"
             + " and the other area is left alone.";

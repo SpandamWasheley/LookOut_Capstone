@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Undo2, Trash2 } from "lucide-react";
+import { Undo2, Trash2, Plus } from "lucide-react";
 
 // The drawing canvas for an area a detector judges against. Extracted out of
 // EdgeEditorModal so both it (per-camera areas, live snapshot or an uploaded
@@ -55,22 +55,45 @@ function drawVertices(ctx, points, colour) {
 
 // Drawn CLOSED from the third point on, so what the operator sees is the
 // filled area the rule will actually test — not an open path they then have to
-// imagine joined up.
-function drawZone(ctx, points, colour) {
+// imagine joined up. A shape that is not the selected one is drawn fainter, so
+// it is obvious which one the next click adds to.
+function drawZone(ctx, points, colour, { selected = true, label = null } = {}) {
+  const tone = selected ? colour : `${colour}99`;
   if (points.length >= 2) {
     ctx.beginPath();
     ctx.moveTo(points[0].x, points[0].y);
     points.forEach((q) => ctx.lineTo(q.x, q.y));
     if (points.length >= ZONE_MIN_POINTS) {
       ctx.closePath();
-      ctx.fillStyle = `${colour}2e`;
+      ctx.fillStyle = `${colour}${selected ? "2e" : "18"}`;
       ctx.fill();
     }
-    ctx.strokeStyle = colour;
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = tone;
+    ctx.lineWidth = selected ? 3 : 2;
     ctx.stroke();
   }
-  drawVertices(ctx, points, colour);
+  drawVertices(ctx, points, tone);
+  if (label && points.length) {
+    const cx = points.reduce((a, q) => a + q.x, 0) / points.length;
+    const cy = points.reduce((a, q) => a + q.y, 0) / points.length;
+    const size = Math.max(14, Math.round(ctx.canvas.width / 60));
+    ctx.font = `bold ${size}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = Math.max(3, size / 5);
+    ctx.strokeStyle = "rgba(0,0,0,0.75)";
+    ctx.strokeText(label, cx, cy);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, cx, cy);
+  }
+}
+
+// `initialPoints` arrives either as ONE shape ([{x, y}, ...] -- the road, and
+// every caller written before disposal could have several) or as a list of
+// shapes ([[{x, y}, ...], ...]). Internally it is always the list.
+function toShapes(initial) {
+  if (!Array.isArray(initial) || !initial.length) return [[]];
+  return Array.isArray(initial[0]) ? initial.map((shape) => [...shape]) : [[...initial]];
 }
 
 // The spec EdgeEditorModal.handleSave and DetectionJobViewSet.create's `edges`
@@ -89,17 +112,27 @@ function drawZone(ctx, points, colour) {
 // "zone"     the no-parking area. Parking (and Merged All 4/5) judge vehicles
 //            against it; watch_parking traces one from traffic when absent.
 // "disposal" where to watch for dumped rubbish. Only disposal reads it, so
-//            drawing one leaves parking's own area alone.
-function toSpec(points, kind = "zone") {
-  if (points.length < ZONE_MIN_POINTS) return {};
-  const key = kind === "disposal" ? "disposal" : "road";
-  return {
-    [key]: {
-      type: kind,
-      points: points.map((p) => [Math.round(p.x), Math.round(p.y)]),
-    },
-  };
+//            drawing one leaves parking's own area alone. There may be
+//            SEVERAL (both pavements of one street): each is its own entry,
+//            keyed "disposal", "disposal_2", ... -- the first keeps the key a
+//            single area always had, so nothing saved before has to move.
+//            watch_disposal reads every one (core/zones.disposal_polygons).
+function toSpec(shapes, kind = "zone") {
+  const complete = shapes.filter((points) => points.length >= ZONE_MIN_POINTS);
+  const asSpec = (points) => ({
+    type: kind,
+    points: points.map((p) => [Math.round(p.x), Math.round(p.y)]),
+  });
+  if (kind !== "disposal") return complete.length ? { road: asSpec(complete[0]) } : {};
+  return Object.fromEntries(complete.map((points, i) => [
+    i === 0 ? "disposal" : `disposal_${i + 1}`, asSpec(points),
+  ]));
 }
+
+// Only the waste area may have several shapes. Parking judges a vehicle by the
+// SHARE of its footprint inside one road polygon, which two polygons would
+// make ambiguous; a dumped bag is simply inside some watched ground or not.
+const MULTI_KINDS = new Set(["disposal"]);
 
 /**
  * Controlled-ish drawing canvas for the parking no-parking area: owns the
@@ -148,12 +181,22 @@ export function EdgeCanvas({
   // element box exactly the picture, which is what toFrame measures against.
   maxHeight,
 }) {
-  const [points, setPoints] = useState(() => initialPoints ?? []);
+  const multi = MULTI_KINDS.has(kind);
+  // Every shape on this canvas, and which one the next click adds to. A
+  // single-area kind only ever has shapes[0]. Opens on the LAST shape, so a
+  // camera with saved areas continues where it was left.
+  const [shapes, setShapes] = useState(() => {
+    const seeded = toShapes(initialPoints);
+    return multi ? seeded : [seeded[0]];
+  });
+  const [active, setActive] = useState(() => (multi ? toShapes(initialPoints).length - 1 : 0));
+  const points = shapes[active] ?? [];
   const copy = KIND_COPY[kind] ?? KIND_COPY.zone;
   const colour = copy.colour;
-  // Index of the vertex being dragged, and whether the gesture moved anything
-  // (a drag ends in a click event, which must not also add a point).
-  const dragRef = useRef({ index: -1, moved: false });
+  // The vertex being dragged ({ shape, index }, index -1 for none), and whether
+  // the gesture moved anything (a drag ends in a click event, which must not
+  // also add a point).
+  const dragRef = useRef({ shape: -1, index: -1, moved: false });
 
   const canvasRef = useRef(null);
   const imgElRef = useRef(null);
@@ -166,7 +209,12 @@ export function EdgeCanvas({
     canvas.height = frame.height;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    drawZone(ctx, points, colour);
+    const numbered = multi && shapes.filter((sh) => sh.length).length > 1;
+    // The selected shape last, so it sits on top where two overlap.
+    shapes.forEach((sh, i) => {
+      if (i !== active) drawZone(ctx, sh, colour, { selected: false, label: numbered ? String(i + 1) : null });
+    });
+    drawZone(ctx, points, colour, { selected: true, label: numbered ? String(active + 1) : null });
   }
 
   // Loads the frame image once per `frame.src`, then redraws.
@@ -184,9 +232,17 @@ export function EdgeCanvas({
     // The third argument is the RAW count, which the spec cannot carry: a
     // shape under ZONE_MIN_POINTS serialises to {}, and a controls panel
     // outside this canvas still has to show "1 pt" while one is being drawn.
-    onChange?.(toSpec(points, kind), points.length >= ZONE_MIN_POINTS, points.length);
+    // It is the total across every shape; the fourth argument breaks it down
+    // per shape for a panel that lists them.
+    const counts = shapes.map((sh) => sh.length);
+    const total = counts.reduce((a, n) => a + n, 0);
+    // A shape with 1-2 points is half-drawn: saving would silently drop it.
+    const incomplete = counts.some((n) => n > 0 && n < ZONE_MIN_POINTS);
+    const complete = counts.filter((n) => n >= ZONE_MIN_POINTS).length;
+    onChange?.(toSpec(shapes, kind), complete > 0 && !incomplete, total,
+      { counts, active, incomplete, complete });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [points]);
+  }, [shapes, active]);
 
   // Converts a click's CSS coordinates to the canvas's real pixel space —
   // canvas.width/height are the source frame's native size, so this ratio
@@ -201,39 +257,54 @@ export function EdgeCanvas({
     };
   };
 
-  // The vertex under the pointer, if any. The grab radius is in CSS pixels so
-  // it feels the same on a 4MP frame shrunk to fit as on a small one.
+  // The vertex under the pointer, if any, in ANY shape -- { shape, index },
+  // index -1 for none. The grab radius is in CSS pixels so it feels the same
+  // on a 4MP frame shrunk to fit as on a small one. The selected shape is
+  // searched first and only a strictly closer point elsewhere beats it, so a
+  // point shared by two areas moves the one being edited.
   const vertexAt = (e) => {
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     const scale = canvas.width / rect.width;
     const at = toFrame(e);
-    let best = -1, bestDist = VERTEX_GRAB_PX * scale;
-    points.forEach((q, i) => {
-      const d = Math.hypot(q.x - at.x, q.y - at.y);
-      if (d <= bestDist) { best = i; bestDist = d; }
+    let best = { shape: -1, index: -1 }, bestDist = VERTEX_GRAB_PX * scale;
+    const order = [active, ...shapes.map((_, i) => i).filter((i) => i !== active)];
+    order.forEach((s) => {
+      (shapes[s] ?? []).forEach((q, i) => {
+        const d = Math.hypot(q.x - at.x, q.y - at.y);
+        if (d < bestDist || (best.index < 0 && d <= bestDist)) {
+          best = { shape: s, index: i };
+          bestDist = d;
+        }
+      });
     });
     return best;
   };
+
+  const updateShape = (s, fn) => setShapes((prev) => prev.map((sh, i) => (i === s ? fn(sh) : sh)));
 
   // Press on a vertex to drag it; click empty ground to add one; right-click a
   // vertex to remove it. This is what makes a traced polygon EDITABLE rather
   // than take-it-or-leave-it: the trace only proposes points.
   const handlePointerDown = (e) => {
     if (e.button !== 0 || !canvasRef.current) return;
-    const index = vertexAt(e);
-    dragRef.current = { index, moved: false };
-    if (index >= 0) e.currentTarget.setPointerCapture?.(e.pointerId);
+    const hit = vertexAt(e);
+    dragRef.current = { ...hit, moved: false };
+    if (hit.index >= 0) {
+      // Grabbing a point of another area selects that area.
+      if (hit.shape !== active) setActive(hit.shape);
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    }
   };
 
   const handlePointerMove = (e) => {
-    const { index } = dragRef.current;
+    const { shape, index } = dragRef.current;
     if (index < 0 || !canvasRef.current) return;
     dragRef.current.moved = true;
     const at = toFrame(e);
     const x = Math.min(Math.max(at.x, 0), frame.width);
     const y = Math.min(Math.max(at.y, 0), frame.height);
-    setPoints((prev) => prev.map((q, i) => (i === index ? { x, y } : q)));
+    updateShape(shape, (sh) => sh.map((q, i) => (i === index ? { x, y } : q)));
   };
 
   const handlePointerUp = () => {
@@ -244,30 +315,62 @@ export function EdgeCanvas({
   const handleCanvasClick = (e) => {
     if (!canvasRef.current) return;
     if (dragRef.current.moved) { dragRef.current.moved = false; return; }
-    if (vertexAt(e) >= 0) return;          // a plain click on a vertex adds nothing
-    setPoints((prev) => [...prev, toFrame(e)]);
+    if (vertexAt(e).index >= 0) return;    // a plain click on a vertex adds nothing
+    const at = toFrame(e);
+    updateShape(active, (sh) => [...sh, at]);
+  };
+
+  // Drops shape `s`, always keeping at least one (empty) shape, and keeps the
+  // selection on the same area wherever it still exists.
+  const dropShape = (s) => {
+    const next = shapes.filter((_, i) => i !== s);
+    setShapes(next.length ? next : [[]]);
+    setActive((a) => Math.max(0, Math.min(a > s ? a - 1 : a, next.length - 1)));
   };
 
   const handleContextMenu = (e) => {
     e.preventDefault();
     if (!canvasRef.current) return;
-    const index = vertexAt(e);
-    if (index >= 0) setPoints((prev) => prev.filter((_, i) => i !== index));
+    const { shape, index } = vertexAt(e);
+    if (index < 0) return;
+    // Removing the last point of an area that is not the only one removes
+    // the area, rather than leaving an empty slot in the list.
+    if (shapes[shape].length === 1 && shapes.length > 1) { dropShape(shape); return; }
+    updateShape(shape, (sh) => sh.filter((_, i) => i !== index));
   };
 
-  const undo = () => setPoints((prev) => prev.slice(0, -1));
-  const clear = () => setPoints([]);
-  // Handed over after every render, so the pair always closes over the current
-  // state. In an effect rather than in the render body because a ref must not
-  // be written during one; the buttons that read it cannot be clicked before
-  // the first effect has run.
+  // Undo walks back the selected area one point at a time; once it is empty,
+  // one more press removes it and goes back to the area before it.
+  const undo = () => {
+    if (points.length) { updateShape(active, (sh) => sh.slice(0, -1)); return; }
+    if (shapes.length > 1) dropShape(active);
+  };
+  const clear = () => { setShapes([[]]); setActive(0); };
+  // Starts another area. Refused while the selected one is half-drawn: a 1-2
+  // point shape cannot be saved and would only be left behind.
+  const canAddArea = multi && points.length >= ZONE_MIN_POINTS;
+  const newArea = () => {
+    if (!multi) return;
+    const empty = shapes.findIndex((sh) => sh.length === 0);
+    if (empty >= 0) { setActive(empty); return; }
+    if (!canAddArea) return;
+    setShapes((prev) => [...prev, []]);
+    setActive(shapes.length);
+  };
+  const selectArea = (s) => { if (s >= 0 && s < shapes.length) setActive(s); };
+  const removeArea = (s = active) => dropShape(s);
+  // Handed over after every render, so the actions always close over the
+  // current state. In an effect rather than in the render body because a ref
+  // must not be written during one; the buttons that read it cannot be
+  // clicked before the first effect has run.
   useEffect(() => {
-    if (actionsRef) actionsRef.current = { undo, clear };
+    if (actionsRef) actionsRef.current = { undo, clear, newArea, selectArea, removeArea };
   });
 
   if (!frame) return null;
 
   const count = points.length;
+  const areaCount = shapes.filter((sh) => sh.length).length;
 
   return (
     <>
@@ -282,6 +385,7 @@ export function EdgeCanvas({
             : `At least ${ZONE_MIN_POINTS} points needed.`}
           {" "}{copy.hint}
           {count > 0 && " Drag a point to move it; right-click a point to remove it."}
+          {multi && " Use New area to watch another place too, such as the other pavement."}
         </span>
       </div>
       )}
@@ -312,8 +416,27 @@ export function EdgeCanvas({
         <button onClick={clear}
           className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-[14px] font-medium"
           style={{ background: "var(--secondary)", color: "var(--foreground)", border: "1px solid var(--border)" }}>
-          <Trash2 size={13} /> Clear area
+          <Trash2 size={13} /> {multi && areaCount > 1 ? "Clear all areas" : "Clear area"}
         </button>
+        {multi && (
+          <button onClick={newArea} disabled={!canAddArea}
+            title={canAddArea ? "Start another area" : "Finish this area (3+ points) first"}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-[14px] font-medium disabled:opacity-40"
+            style={{ background: "var(--secondary)", color: "var(--foreground)", border: "1px solid var(--border)" }}>
+            <Plus size={13} /> New area
+          </button>
+        )}
+        {multi && shapes.length > 1 && shapes.map((sh, i) => (
+          <button key={i} onClick={() => setActive(i)}
+            className="px-2.5 py-1.5 rounded-lg text-[13px] font-medium"
+            style={{
+              background: i === active ? colour : "var(--secondary)",
+              color: i === active ? "#0c0f16" : "var(--muted-foreground)",
+              border: "1px solid var(--border)",
+            }}>
+            Area {i + 1}{sh.length ? ` · ${sh.length} pts` : ""}
+          </button>
+        ))}
       </div>
       )}
 
