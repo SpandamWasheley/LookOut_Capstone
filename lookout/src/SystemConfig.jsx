@@ -583,9 +583,9 @@ export function SystemConfig({ role = "admin" }) {
           </Row>
         </Card>
         <Card title="Object crop photo"
-          note="The crop actually handed to the bag check is saved alongside the evidence photo, shown as a 'What the model saw' icon beside Object confidence."
+          note="The crop actually handed to the bag check is saved alongside the evidence photo, shown as a 'What was shown' icon beside Object confidence."
           onReset={() => resetKeys(["disposal_object_crop_enabled"])}>
-          <Toggle label="Save a copy of what the model was shown"
+          <Toggle label="Save a copy of what was shown"
             desc="One extra small photo per report. Turn off to skip it — detection speed is unaffected either way."
             value={form.disposal_object_crop_enabled}
             onChange={(v) => set("disposal_object_crop_enabled", v)} />

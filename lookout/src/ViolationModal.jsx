@@ -1032,8 +1032,13 @@ export function StatusCard({ alert }) {
   const found = alert.checklist?.found ?? [];
   const adjusted = alert.checklist?.adjusted_by ?? alert.checklist?.reduced_by ?? [];
   const tag = alert.checklist?.tag;
-  const isDisposal = resolveViolationType({ code: alert.type }).code === "disposal";
-  const cropUrl = isDisposal ? alert.objectCropImageUrl : "";
+  const typeCode = resolveViolationType({ code: alert.type }).code;
+  const isDisposal = typeCode === "disposal";
+  // Disposal: the crop handed to the zero-shot bag check. Parking: the one vehicle that reached the
+  // dwell threshold, cropped from the evidence frame (several vehicles can be boxed at once).
+  const cropUrl = isDisposal ? alert.objectCropImageUrl : typeCode === "parking" ? alert.flaggedVehicleImageUrl : "";
+  const cropCaption = isDisposal ? "Looks like dumped rubbish — what was shown:" : "The vehicle this alert is about:";
+  const cropAlt = isDisposal ? "The crop handed to the zero-shot bag check" : "The vehicle that triggered the alert";
   const hasDetails = found.length > 0 || adjusted.length > 0 || !!tag || !!cropUrl;
   const details = hasDetails && (
     <CardDetails title="Evidence found">
@@ -1053,10 +1058,10 @@ export function StatusCard({ alert }) {
       {cropUrl && (
         <div className="mt-2 pt-2" style={{ borderTop: "1px solid var(--border)" }}>
           <div className="mb-1 text-[12px]" style={{ color: "var(--muted-foreground)" }}>
-            Looks like dumped rubbish — what the model was shown:
+            {cropCaption}
           </div>
           <a href={cropUrl} target="_blank" rel="noreferrer">
-            <img src={cropUrl} alt="The crop handed to the zero-shot bag check"
+            <img src={cropUrl} alt={cropAlt}
               loading="lazy" className="w-full rounded-lg" style={{ border: "1px solid var(--border)" }} />
           </a>
         </div>
@@ -1133,13 +1138,9 @@ const SUSPECT_TOOLTIP = "Whoever was beside the rubbish at the moment it appeare
   + "alert was raised, which can be a minute later with the street empty. It is a lead for the "
   + "reviewer, never an identification the system has made.";
 
-// Status + Object confidence, side by side. Parking shows the Object confidence card alone: its
-// status is only progress toward a dwell timer, so the one useful number is how sure YOLO was
-// that the thing in the zone is a vehicle.
+// Status + Object confidence, side by side. Parking's Status card carries the cropped vehicle that
+// reached the dwell threshold (a Possible alert only exists once the timer has run out).
 export function StatusAndConfidenceRow({ alert, testingTools = false }) {
-  if (resolveViolationType({ code: alert.type }).code === "parking") {
-    return <div><ObjectConfidenceCard alert={alert} /></div>;
-  }
   return (
     <div className="grid grid-cols-2 gap-3 items-stretch">
       <StatusCard alert={alert} testingTools={testingTools} />

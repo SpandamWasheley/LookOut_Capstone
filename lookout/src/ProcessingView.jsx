@@ -206,7 +206,7 @@ export function ProcessingView({ fetchState, testingTools = false, title = "Proc
                         <span className="text-[13px] font-semibold" style={{ color: STATUS_COLOR[e.status] }}>{e.status}</span>
                       </div>
                       <div className="text-[12px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>
-                        Last change {clock(e.changed)}
+                        {e.detail ? `${e.detail} · ` : ""}Last change {clock(e.changed)}
                       </div>
                     </div>
                   ))}

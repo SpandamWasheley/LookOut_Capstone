@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Upload, FileVideo, Loader2, AlertTriangle, RotateCcw, Play, Radio, Square, CheckCircle2, X, History, Wand2, Info,
          Maximize2, Minimize2, Zap } from "lucide-react";
 import {
@@ -124,6 +124,16 @@ export function RunDetectionPage() {
   // Named `ask` because `pending` on this page is the resumable-upload list.
   const [ask, setAsk] = useState(null);
   const [canvasKey, setCanvasKey] = useState(0);
+  // The no-parking area remembered for this exact clip, as canvas points. Only parking's road,
+  // and only when it was drawn on a frame of this clip's size -- a mismatch would put the
+  // zone somewhere plausible and wrong. A suggestion like a trace: editable, never started for you.
+  const savedPoints = useMemo(() => {
+    const z = staged?.savedZone;
+    if (!z || edgeKind(violationType) !== "zone") return [];
+    if (z.width !== staged.frame.width || z.height !== staged.frame.height) return [];
+    const pts = z.edges?.road?.points;
+    return Array.isArray(pts) ? pts.map(([x, y]) => ({ x, y })) : [];
+  }, [staged, violationType]);
 
   // When the clip was recorded (datetime-local). Optional; becomes --clock for the detector.
   const [recordedAt, setRecordedAt] = useState("");
@@ -209,6 +219,8 @@ export function RunDetectionPage() {
         stagedToken: res.staged_token,
         sourceFilename: res.source_filename,
         frame: { src: res.image, width: res.width, height: res.height },
+        // The area last drawn for this exact clip (name + size), if the server has one.
+        savedZone: res.saved_zone || null,
       });
       setPending((list) => list.filter((s) => s.id !== res.session_id));
     } catch (err) {
@@ -728,9 +740,21 @@ export function RunDetectionPage() {
                   </div>
                 )}
 
+                {savedPoints.length > 0 && !tracedPoints.length && (
+                  <div className="flex items-start gap-2 text-[13px] px-3 py-2.5 rounded-xl"
+                    style={{ background: "rgba(34,197,94,0.08)", border: "1px solid rgba(34,197,94,0.25)", color: "var(--foreground)" }}>
+                    <CheckCircle2 size={13} className="flex-shrink-0 mt-0.5" style={{ color: "#22c55e" }} />
+                    <span>
+                      <span className="font-medium">Zone saved for this clip.</span>{" "}
+                      The area you drew for this exact video last time is on the frame. Check it,
+                      adjust it if you like, then press Start.
+                    </span>
+                  </div>
+                )}
+
                 <EdgeCanvas key={canvasKey} kind={edgeKind(violationType)}
                   maxHeight={expanded ? EXPANDED_FIT : null}
-                  frame={staged.frame} initialPoints={tracedPoints}
+                  frame={staged.frame} initialPoints={tracedPoints.length ? tracedPoints : savedPoints}
                   pct={pct} onPctChange={setPct} minutes={minutes}
                   onMinutesChange={setMinutes} showThresholds={hasAreaThresholds}
                   onChange={(spec, can) => { setEdgeSpec(spec); setCanSaveEdges(can); }} />
