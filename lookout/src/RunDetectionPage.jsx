@@ -345,13 +345,14 @@ export function RunDetectionPage() {
     }
   };
 
-  // Ctrl+1–9: pick detector by index without touching the mouse.
+  // Ctrl+1–9 and Ctrl+0: pick detector by index without touching the mouse.
+  // 0 is the TENTH (keyboard order, 1…9 then 0), which is "Settings".
   // preventDefault stops Chrome/Edge from switching browser tabs on Ctrl+1–8.
   useEffect(() => {
     if (job) return undefined;
     const onKey = (e) => {
       if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
-      const idx = parseInt(e.key, 10);
+      const idx = e.key === "0" ? 10 : parseInt(e.key, 10);
       if (isNaN(idx) || idx < 1 || idx > DETECTION_TYPES.length) return;
       e.preventDefault();
       setViolationType(DETECTION_TYPES[idx - 1].key);

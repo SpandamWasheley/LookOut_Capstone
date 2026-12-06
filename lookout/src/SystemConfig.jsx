@@ -477,7 +477,7 @@ export function SystemConfig({ role = "admin" }) {
     ),
     disposal: (
       <TwoCols
-        left={detection("disposal", "Improper disposal detection",
+        left={detection("disposal", "Abandoned Waste Detection",
           "Flag rubbish that is dumped and then left behind.",
           "Minimum bag-recognition score before the system considers an object at all. This detector uses description-based matching rather than trained examples, so a correct match typically scores 15–25% and a far-away one as low as 10% — keep this low. Recognition alone is 40 of 100 points; the rest comes from drop evidence (spot change, person beside it, person leaving).")}
         right={
@@ -638,7 +638,7 @@ export function SystemConfig({ role = "admin" }) {
                 <div className="min-w-0">
                   <div className="text-[14px] font-medium" style={{ color: "var(--foreground)" }}>Start Detection</div>
                   <div className="text-[13px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>
-                    Starts all detectors on the live camera if reachable: smoking, drinking, dangerous weapon, parking, and waste.
+                    Starts the detectors that are switched on in Settings on the live camera if reachable: smoking, drinking, dangerous weapon, parking, and waste. A detector that is off is skipped.
                   </div>
                 </div>
                 {monitorState !== null && (
