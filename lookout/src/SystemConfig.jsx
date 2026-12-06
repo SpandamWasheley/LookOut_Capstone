@@ -360,7 +360,7 @@ export function SystemConfig({ role = "admin" }) {
   const content = form && {
     parking: (
       <TwoCols
-        left={detection("parking", "Illegal parking detection",
+        left={detection("parking", "Parking Obstruction Detection",
           "Flag vehicles parked or blocking the road for too long.",
           "How sure the system must be before it treats something as a vehicle. Lower catches more but makes more mistakes; higher is stricter.")}
         right={

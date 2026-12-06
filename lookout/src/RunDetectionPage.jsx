@@ -100,8 +100,26 @@ export function RunDetectionPage() {
 
   // Seconds of the clip to run over; {0, 0} means all of it.
   const [trim, setTrim] = useState({ start: 0, end: 0 });
-  const [edgeSpec, setEdgeSpec] = useState({});
-  const [canSaveEdges, setCanSaveEdges] = useState(false);
+  // What is drawn, ONE ENTRY PER KIND of area ("zone" = parking's road,
+  // "disposal" = where to look for rubbish): { spec, can, total, seed }. The
+  // combined options (Black, Settings) run parking AND waste, so the page has
+  // two tabs over one canvas, and a canvas owns its points only until it is
+  // unmounted -- `seed` is what a tab is rebuilt from when you come back to it,
+  // so switching tabs never costs a drawing. `for` is the detector the shapes
+  // were drawn under: another pick reads as nothing drawn, so a road drawn for
+  // Parking cannot ride along into a run that never asked for one.
+  const [areas, setAreas] = useState({ for: null, zone: null, disposal: null });
+  const [areaTab, setAreaTab] = useState("zone");
+  const bothAreas = violationType === "everything" || violationType === "settings";
+  const activeKind = bothAreas ? areaTab : edgeKind(violationType);
+  const drawn = areas.for === violationType ? areas : null;
+  // Both kinds go up in the one `edges` object -- the backend keeps them side
+  // by side, told apart by each entry's type.
+  const edgeSpec = { ...(drawn?.zone?.spec ?? {}), ...(drawn?.disposal?.spec ?? {}) };
+  // Something complete is drawn, and nothing is left half-drawn (saving would
+  // silently drop a shape of one or two points).
+  const canSaveEdges = Object.keys(edgeSpec).length > 0
+    && ["zone", "disposal"].every((k) => !drawn?.[k]?.total || drawn[k].can);
   const [pct, setPct] = useState(50);
   const [minutes, setMinutes] = useState(5);
 
@@ -129,11 +147,11 @@ export function RunDetectionPage() {
   // zone somewhere plausible and wrong. A suggestion like a trace: editable, never started for you.
   const savedPoints = useMemo(() => {
     const z = staged?.savedZone;
-    if (!z || edgeKind(violationType) !== "zone") return [];
+    if (!z || activeKind !== "zone") return [];
     if (z.width !== staged.frame.width || z.height !== staged.frame.height) return [];
     const pts = z.edges?.road?.points;
     return Array.isArray(pts) ? pts.map(([x, y]) => ({ x, y })) : [];
-  }, [staged, violationType]);
+  }, [staged, activeKind]);
 
   // When the clip was recorded (datetime-local). Optional; becomes --clock for the detector.
   const [recordedAt, setRecordedAt] = useState("");
@@ -280,7 +298,7 @@ export function RunDetectionPage() {
     setTraceError("");
     setTraced(null);
     try {
-      const res = await traceZoneFromStaged(staged.stagedToken, edgeKind(violationType));
+      const res = await traceZoneFromStaged(staged.stagedToken, activeKind);
       // Both read frame 0 of the same clip at native resolution, so the points
       // are already in the canvas's coordinates. Checked rather than assumed:
       // a silent mismatch would put the zone somewhere plausible and wrong.
@@ -289,7 +307,15 @@ export function RunDetectionPage() {
           + "— draw the area by hand for this clip.");
         return;
       }
-      setTracedPoints(res.points.map(([x, y]) => ({ x, y })));
+      const tracedShape = res.points.map(([x, y]) => ({ x, y }));
+      setTracedPoints(tracedShape);
+      // Seeds the road tab too: a canvas rebuilt on a tab switch reads its
+      // seed from here, and would otherwise bring back what the trace replaced.
+      setAreas((prev) => ({
+        ...(prev.for === violationType ? prev : { for: violationType, zone: null, disposal: null }),
+        zone: { ...(prev.for === violationType && prev.zone ? prev.zone : { spec: {}, can: false, total: 0 }),
+          seed: [tracedShape] },
+      }));
       setCanvasKey((k) => k + 1);
       setTraced(res.report || {});
     } catch (err) {
@@ -372,7 +398,7 @@ export function RunDetectionPage() {
   const reset = () => {
     abortRef.current?.abort();
     setFile(null); setFileError(""); setStaged(null); setStageError("");
-    setCameraId(""); setRecordedAt(""); setEdgeSpec({}); setCanSaveEdges(false); setTrim({ start: 0, end: 0 });
+    setCameraId(""); setRecordedAt(""); setAreas({ for: null, zone: null, disposal: null }); setAreaTab("zone"); setTrim({ start: 0, end: 0 });
     setPct(50); setMinutes(5); setStartError(""); setJob(null); setStopping(false);
     setTracing(false); setTraceError(""); setTraced(null); setTracedPoints([]);
     setCanvasKey((k) => k + 1);
@@ -414,11 +440,36 @@ export function RunDetectionPage() {
   // too, so it is covered by the same answer.
   const running = jobStatus === "running";
 
-  const canTrace = edgeKind(violationType) !== "disposal";
+  // activeKind, so on the combined options the trace button belongs to the
+  // road tab and disappears on the waste one.
+  const canTrace = activeKind !== "disposal";
 
-  // How many points are on the canvas right now. edgeSpec holds one keyed
-  // area ("road" or "disposal"), so whichever it is, this is its length.
-  const drawnPoints = Object.values(edgeSpec)[0]?.points?.length ?? 0;
+  // How many points are on the canvas right now: the shown tab's own areas,
+  // not the other tab's.
+  const drawnPoints = Object.values(drawn?.[activeKind]?.spec ?? {})
+    .reduce((n, s) => n + (s?.points?.length ?? 0), 0);
+
+  // What the shown tab is built from when it mounts. A kept shape wins (even an
+  // empty one -- clearing the road must stay cleared after a tab switch), then
+  // a trace or the area remembered for this clip, which only ever mean the road.
+  const seedFor = (kind) => {
+    const kept = drawn?.[kind]?.seed;
+    if (kind === "disposal") return Array.isArray(kept) ? kept : [];
+    if (Array.isArray(kept)) return kept[0] ?? [];
+    return tracedPoints.length ? tracedPoints : savedPoints;
+  };
+
+  // The canvas reports its spec every time the geometry settles; keep it, with
+  // the shapes it implies so this tab can be rebuilt later.
+  const onAreaChange = (spec, can, total) => {
+    const shapes = activeKind === "zone"
+      ? (spec.road?.points?.length ? [spec.road.points.map(([x, y]) => ({ x, y }))] : [])
+      : Object.values(spec).map((s) => s.points.map(([x, y]) => ({ x, y })));
+    setAreas((prev) => ({
+      ...(prev.for === violationType ? prev : { for: violationType, zone: null, disposal: null }),
+      [activeKind]: { spec, can, total, seed: shapes },
+    }));
+  };
 
   // Tracing REPLACES whatever is on the canvas -- it reseeds initialPoints and
   // remounts EdgeCanvas -- so an operator who has carefully followed a kerb
@@ -753,12 +804,40 @@ export function RunDetectionPage() {
                   </div>
                 )}
 
-                <EdgeCanvas key={canvasKey} kind={edgeKind(violationType)}
+                {/* The combined options run parking AND waste, which watch
+                    different ground, so each gets its own tab over the one
+                    canvas. A count says which already has something drawn. */}
+                {bothAreas && (
+                  <div className="flex items-center gap-2 flex-wrap" role="tablist" aria-label="Area to draw">
+                    {[["zone", "No-parking road", "#ff5f56"], ["disposal", "Waste area", "#22c55e"]].map(
+                      ([kind, label, colour]) => {
+                        const n = Object.keys(drawn?.[kind]?.spec ?? {}).length;
+                        const on = areaTab === kind;
+                        return (
+                          <button key={kind} role="tab" aria-selected={on}
+                            onClick={() => setAreaTab(kind)}
+                            className="flex items-center gap-2 px-3 py-1.5 rounded-xl text-[13px] font-medium"
+                            style={{
+                              background: on ? `${colour}22` : "var(--secondary)",
+                              color: "var(--foreground)",
+                              border: `1px solid ${on ? colour : "var(--border)"}`,
+                            }}>
+                            <span className="inline-block rounded-full"
+                              style={{ width: 8, height: 8, background: colour }} />
+                            {label}{n ? ` · ${n} drawn` : ""}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+
+                <EdgeCanvas key={bothAreas ? `${canvasKey}-${activeKind}` : canvasKey} kind={activeKind}
                   maxHeight={expanded ? EXPANDED_FIT : null}
-                  frame={staged.frame} initialPoints={tracedPoints.length ? tracedPoints : savedPoints}
+                  frame={staged.frame} initialPoints={seedFor(activeKind)}
                   pct={pct} onPctChange={setPct} minutes={minutes}
-                  onMinutesChange={setMinutes} showThresholds={hasAreaThresholds}
-                  onChange={(spec, can) => { setEdgeSpec(spec); setCanSaveEdges(can); }} />
+                  onMinutesChange={setMinutes}
+                  showThresholds={hasAreaThresholds && (!bothAreas || activeKind === "zone")}
+                  onChange={onAreaChange} />
                 </div>
               </div>
             )}

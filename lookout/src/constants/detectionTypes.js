@@ -93,12 +93,12 @@ export const edgeHeading = (key, label) =>
       // Parking traces its own from the traffic on this run, so this canvas
       // is for the thing tracing does worst: where rubbish gets left, which
       // is off the carriageway by definition.
-      ? "Area to watch for dumped rubbish (optional — the no-parking area is worked out from the footage)"
+      ? "Draw the no-parking road and the waste area, one tab each (both optional — parking works its road out from the footage)"
       : `No-parking area for ${label} (optional — worked out from the footage if you skip it)`;
 
 export const edgeCameraNote = (key, label) =>
   key === "settings"
-    ? `${label} runs only the detectors switched on in Settings. Parking works its no-parking area out from the footage; a rubbish area drawn here is used by waste only.`
+    ? `${label} runs only the detectors switched on in Settings. Parking uses the road you draw, or works it out from the footage; a waste area is used by waste only.`
     : key === "everything"
     ? `${label} runs smoking, drinking, knife and parking together, plus disposal as a second process. Parking works its no-parking area out from the footage; a rubbish area drawn here is used by disposal only.`
     : key === "merged4"
