@@ -1677,7 +1677,6 @@ export function ViolationModal({
   const [confirmReopen, setConfirmReopen] = useState(false);
   const [showAllOfficers, setShowAllOfficers] = useState(false);
   const [showAssignHistory, setShowAssignHistory] = useState(false);
-  const [showAllHistory, setShowAllHistory] = useState(false);
   // Who was put on this alert and who handed it back, newest first. Read from
   // the alert's own timeline, which the server already writes for every
   // assignment and every reassignment request — INCLUDING a request that left
@@ -1686,10 +1685,6 @@ export function ViolationModal({
   const assignHistory = (alert.timeline ?? [])
     .filter((e) => e.type === "assigned" || e.type === "reassignment_requested")
     .sort((a, b) => new Date(b.t) - new Date(a.t));
-  // The popup opens on the latest few; the rest sit behind "Show N earlier" so
-  // an alert that has been handed around many times cannot grow it endlessly.
-  const HISTORY_PREVIEW = 4;
-  const shownHistory = showAllHistory ? assignHistory : assignHistory.slice(0, HISTORY_PREVIEW);
   const closed = alert.status === "acknowledged" || alert.status === "resolved";
   // Locally-updated AI context after a successful retry (the parent poll will
   // eventually refresh its own copy, but the user shouldn't have to wait for it).
@@ -1805,11 +1800,13 @@ export function ViolationModal({
                 <X size={13} />
               </button>
             </div>
-            <div className="px-4 py-3 max-h-[55vh] overflow-y-auto">
+            {/* Every event, in a fixed-height scroll area: the popup stays the
+                same size however many times the alert has been handed around. */}
+            <div className="px-4 py-3 max-h-[19rem] overflow-y-auto">
               <ol>
-                {shownHistory.map((e, i) => {
+                {assignHistory.map((e, i) => {
                   const p = assignEventParts(e);
-                  const last = i === shownHistory.length - 1;
+                  const last = i === assignHistory.length - 1;
                   const tone = p.handedBack ? "#f97316" : "#3b82f6";
                   const Icon = p.handedBack ? UserMinus : UserPlus;
                   return (
@@ -1844,13 +1841,6 @@ export function ViolationModal({
                   );
                 })}
               </ol>
-              {assignHistory.length > HISTORY_PREVIEW && (
-                <button onClick={() => setShowAllHistory((v) => !v)}
-                  className="mt-3 w-full py-1.5 rounded-lg text-[13px] font-medium"
-                  style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}>
-                  {showAllHistory ? "Show less" : `Show ${assignHistory.length - HISTORY_PREVIEW} earlier`}
-                </button>
-              )}
             </div>
           </div>
         </div>
