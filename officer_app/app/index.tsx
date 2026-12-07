@@ -27,7 +27,6 @@ export default function IndexScreen() {
           <Feather name="eye" size={32} color={c.primaryForeground} />
         </View>
         <Text style={[T.title, { color: c.foreground }]}>LookOut</Text>
-        <Text style={[T.meta, { color: c.mutedForeground }]}>Barangay enforcement</Text>
       </View>
       <Spinner size={22} label="Opening LookOut" />
     </View>

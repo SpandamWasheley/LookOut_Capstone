@@ -5,7 +5,7 @@ import React from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { radius, space, SPINE, type as T } from "@/constants/theme";
-import { getViolationIconName } from "@/constants/violationIcons";
+import { ViolationIcon } from "@/components/ViolationIcon";
 import { Assignment } from "@/context/AssignmentContext";
 import { useColors } from "@/hooks/useColors";
 import { readable, wash } from "@/lib/tint";
@@ -89,8 +89,8 @@ export default function AssignmentCard({ assignment }: Props) {
       <View style={styles.body}>
         <View style={styles.top}>
           <View style={[styles.icon, { backgroundColor: wash(typeColor, c.scheme) }]}>
-            <Feather
-              name={getViolationIconName(assignment.violationType.icon)}
+            <ViolationIcon
+              icon={assignment.violationType.icon}
               size={17}
               color={readable(typeColor, c.scheme)}
             />

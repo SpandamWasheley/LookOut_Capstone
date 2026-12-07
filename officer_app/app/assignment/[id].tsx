@@ -25,7 +25,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AutoScrollView } from "@/components/AutoScrollView";
-import { getViolationIconName } from "@/constants/violationIcons";
+import { ViolationIcon } from "@/components/ViolationIcon";
 import { displayLabel } from "@/lib/violationLabels";
 import { Assignment, useAssignments } from "@/context/AssignmentContext";
 import { useAuth } from "@/context/AuthContext";
@@ -757,7 +757,7 @@ function ResolveModal({
                   .filter((t) => selectedTypeIds.has(t.id))
                   .map((t) => (
                     <View key={t.id} style={[cfStyles.confirmedTypeRow, { backgroundColor: `${t.color}18`, borderColor: t.color }]}>
-                      <Feather name={getViolationIconName(t.icon)} size={16} color={t.color} />
+                      <ViolationIcon icon={t.icon} size={16} color={t.color} />
                       <Text style={[cfStyles.typeLabel, { color: t.color }]}>{displayLabel(t)}</Text>
                       <Feather name="check" size={15} color={t.color} style={{ marginLeft: "auto" }} />
                     </View>
@@ -792,7 +792,7 @@ function ResolveModal({
                         },
                       ]}
                     >
-                      <Feather name={getViolationIconName(t.icon)} size={18} color={checked ? t.color : c.mutedForeground} />
+                      <ViolationIcon icon={t.icon} size={18} color={checked ? t.color : c.mutedForeground} />
                       <Text style={[cfStyles.typeLabel, { color: checked ? t.color : c.foreground }]}>{displayLabel(t)}</Text>
                       {checked && <Feather name="check" size={16} color={t.color} style={{ marginLeft: "auto" }} />}
                     </Pressable>
@@ -1049,7 +1049,7 @@ function ResolveModal({
                       .filter((t) => previousCitation.violations.includes(t.id))
                       .map((t) => (
                         <View key={t.id} style={[cfStyles.confirmedTypeRow, { backgroundColor: `${t.color}18`, borderColor: t.color }]}>
-                          <Feather name={getViolationIconName(t.icon)} size={15} color={t.color} />
+                          <ViolationIcon icon={t.icon} size={15} color={t.color} />
                           <Text style={[cfStyles.typeLabel, { color: t.color, fontSize: 14 }]}>{displayLabel(t)}</Text>
                         </View>
                       ))}
@@ -1604,7 +1604,7 @@ export default function AssignmentDetailScreen() {
         <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
           <View style={styles.violationHeader}>
             <View style={[styles.iconCircle, { backgroundColor: `${assignment.violationType.color}22` }]}>
-              <Feather name={getViolationIconName(assignment.violationType.icon)} size={26} color={assignment.violationType.color} />
+              <ViolationIcon icon={assignment.violationType.icon} size={26} color={assignment.violationType.color} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={[styles.violationType, { color: c.foreground }]}>{assignment.violationType.label}</Text>

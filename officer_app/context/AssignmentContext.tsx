@@ -48,12 +48,17 @@ export interface Assignment {
 
 const DEFAULT_TYPE: ViolationTypeMeta = { code: "unknown", label: "Violation", color: "#f59e0b", icon: "alert" };
 
+// Parking is shown as "Parking Obstruction" in orange with a car, whatever the
+// server row still says (older installs keep the red "Illegal Parking" row).
+const PARKING_META = { label: "Parking Obstruction", color: "#f97316", icon: "car" };
+
 function mapAlert(raw: api.ApiAlert, typesByCode: Record<string, ViolationTypeMeta>): Assignment {
+  const baseType = typesByCode[raw.type] ?? { ...DEFAULT_TYPE, code: raw.type };
   return {
     id: String(raw.id),
     dbId: raw.id,
     code: raw.code,
-    violationType: typesByCode[raw.type] ?? { ...DEFAULT_TYPE, code: raw.type },
+    violationType: raw.type === "parking" ? { ...baseType, ...PARKING_META } : baseType,
     description: raw.description,
     location: raw.camera_zone || "Unknown location",
     cameraCode: raw.camera,

@@ -68,7 +68,6 @@ export default function LoginScreen() {
             <Feather name="eye" size={34} color={c.primaryForeground} />
           </View>
           <Text style={[T.display, { color: c.foreground }]}>LookOut</Text>
-          <Text style={[T.meta, { color: c.mutedForeground }]}>Barangay enforcement</Text>
         </View>
 
         <View

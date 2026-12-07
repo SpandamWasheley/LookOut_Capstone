@@ -226,7 +226,14 @@ def _body(alert):
     from core.vision.scoring import label_of
 
     violation = alert.type.label if alert.type_id else "Violation"
-    where = (alert.camera.zone.name if alert.camera_id and alert.camera.zone_id else "") or "your area"
+    parking = bool(alert.type_id) and alert.type.code == "parking"
+    if parking:
+        # Named here as well as in the row (migration 0093), so a server that
+        # has not migrated yet still texts the new name.
+        violation = "Parking Obstruction"
+    where = (alert.camera.zone.name if alert.camera_id and alert.camera.zone_id else "") or (
+        "area" if parking else "your area"
+    )
     level = label_of(alert.level) if alert.level else ""
 
     text = f"LookOut {alert.code}: {violation} at {where}"

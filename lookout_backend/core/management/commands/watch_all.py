@@ -176,7 +176,7 @@ class Command(BaseCommand):
         # Parking needs its own violation type; it tracks vehicles, not people.
         self.parking_type, _ = ViolationType.objects.get_or_create(
             code="parking",
-            defaults={"label": "Illegal Parking", "color": "#ef4444", "icon": "car"},
+            defaults={"label": "Parking Obstruction", "color": "#f97316", "icon": "car"},
         )
         self.parking_tracks = {}
         self.parking_next_id = 0
