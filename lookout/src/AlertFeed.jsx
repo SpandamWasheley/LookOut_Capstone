@@ -816,6 +816,26 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
     return () => { clearInterval(id); document.removeEventListener("visibilitychange", tick); };
   }, []);
 
+  // Compact mode (the Overview panel) is handed its alerts by the parent and
+  // skips refresh() above, which is the only place officers were ever loaded --
+  // so Assign opened from Overview listed nobody at all. Load them here for
+  // that mode: now, then every 30 s, retrying in 4 s while a fetch fails.
+  const compactMode = externalAlerts !== null;
+  useEffect(() => {
+    if (!compactMode) return;
+    let alive = true;
+    let timer;
+    const load = () => getOfficers()
+      .then((res) => {
+        if (!alive) return;
+        setOfficers((res.results ?? res).map(mapOfficer));
+        timer = setTimeout(load, 30000);
+      })
+      .catch(() => { if (alive) timer = setTimeout(load, 4000); });
+    load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [compactMode]);
+
   // Include Monitoring is a testing tool: turning the tools off hides the chip and drops the
   // watchlist rows it had pulled in.
   const testingTools = useTestingTools(user?.role === "admin");
