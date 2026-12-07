@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   UserPlus, UserCog, Users, Radio, CheckCircle, Clock, X, Shield, MapPin, Edit2, Trash2,
   Mail, Lock, Shuffle, Loader2, ChevronRight, ChevronLeft, ChevronDown, AlertTriangle,
-  Smartphone, MessageSquare, Info,
+  Smartphone, Info,
 } from "lucide-react";
 import {
   getOfficers, updateOfficer, deleteOfficer, sendOfficerCode, verifyOfficerCode, registerPersonnel,
@@ -498,26 +498,22 @@ function AddAccountModal({ role, onAdd, onClose }) {
 }
 
 function EditContactModal({ target, onSaved, onClose }) {
-  // target: { type: "officer" | "dispatcher", dbId, name, email, phone, smsAlerts }
+  // target: { type: "officer" | "dispatcher", dbId, name, email, phone }
   const [email, setEmail] = useState(target.email || "");
   const [phone, setPhone] = useState(formatPhone(target.phone || ""));
-  const [smsAlerts, setSmsAlerts] = useState(Boolean(target.smsAlerts));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   const phoneInvalid = phone.trim() !== "" && !isValidPhone(phone);
-  // The number is what makes the switch mean anything, so the two are checked
-  // together. Opting an account in with nothing to send to is not a saveable
-  // state: refusing it here is clearer than storing a setting that would
-  // silently do nothing.
-  const smsWithoutNumber = smsAlerts && phone.trim() === "";
-  const blocked = !email.trim() || phoneInvalid || smsWithoutNumber;
+  const blocked = !email.trim() || phoneInvalid;
 
   const handleSave = async () => {
     if (blocked) return;
     setError("");
     setSaving(true);
-    const payload = { email: email.trim(), phone: phone.trim(), sms_alerts: smsAlerts };
+    // sms_alerts is deliberately NOT sent: it is the account owner's own consent
+    // (their Account page switch), and a PATCH without the field leaves it as it is.
+    const payload = { email: email.trim(), phone: phone.trim() };
     try {
       if (target.type === "officer") {
         await updateOfficer(target.dbId, payload);
@@ -597,34 +593,6 @@ function EditContactModal({ target, onSaved, onClose }) {
               </p>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={() => setSmsAlerts((v) => !v)}
-            aria-pressed={smsAlerts}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left"
-            style={{ background: "var(--secondary)", border: "1px solid var(--border)" }}
-          >
-            <MessageSquare size={13} style={{ color: "var(--muted-foreground)", flexShrink: 0 }} />
-            <span className="flex-1">
-              <span className="block text-sm" style={{ color: "var(--foreground)" }}>SMS alerts</span>
-              <span className="block text-[12px]" style={{ color: "var(--muted-foreground)" }}>
-                Text this number when an alert comes in
-              </span>
-            </span>
-            <span className="w-9 h-5 rounded-full flex-shrink-0 transition-colors relative"
-              style={{ background: smsAlerts ? "var(--primary)" : "var(--border)" }}>
-              <span className="absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all"
-                style={{ left: smsAlerts ? "1.125rem" : "0.125rem" }} />
-            </span>
-          </button>
-
-          {smsWithoutNumber && (
-            <p className="flex items-center gap-1.5 text-[13px]" style={{ color: "#f59e0b" }}>
-              <AlertTriangle size={11} className="flex-shrink-0" />
-              Add a mobile number to turn on SMS alerts.
-            </p>
-          )}
 
           {error && (
             <div className="text-[13px] px-3 py-2 rounded-lg" style={{ background: "rgba(239,68,68,0.08)", color: "#ef4444" }}>

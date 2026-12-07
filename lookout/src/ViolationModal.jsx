@@ -4,7 +4,7 @@ import {
   SkipBack, Download, Radio, CheckCircle, AlertTriangle,
   ChevronDown, Loader2, Search, Info,
   Clock, ListChecks, Check, Minus, MapPin, Sparkles, RotateCcw,
-  Maximize2, Minimize2, Archive, MessageSquare, Film, History,
+  Maximize2, Minimize2, Archive, MessageSquare, Film, History, UserPlus, UserMinus,
 } from "lucide-react";
 import { violationDisplay, resolveViolationType } from "./constants/violationTypes";
 import { levelColor } from "./alertModel";
@@ -1578,6 +1578,20 @@ function ClosedBanner({ alert, onReopen }) {
     : <ResolvedBanner alert={alert} onReopen={onReopen} />;
 }
 
+// Splits an assignment-history event's saved text back into who and why. The
+// server stores plain labels ("Assigned to A, B" / "X requested reassignment:
+// reason"); anything that does not match falls back to a bare event rather than
+// guessing, so an older or reworded label still renders.
+function assignEventParts(e) {
+  const label = e.label || "";
+  if (e.type === "reassignment_requested") {
+    const m = label.match(/^(.*?) requested reassignment(?::\s*([\s\S]*))?$/);
+    return { handedBack: true, who: m ? m[1] : (e.by || ""), reason: (m && m[2]) || "" };
+  }
+  const m = label.match(/^Assigned to ([\s\S]+)$/);
+  return { handedBack: false, names: m ? m[1].split(", ") : [], by: e.by || "" };
+}
+
 // Detected -> status changes -> assigned -> dismissed / resolved, each with its time.
 function TimelineBody({ alert }) {
   const detected = { t: alert.timestamp, label: alert.timeSource === "processed" ? "Detected (processed at)" : "Detected", kind: "detected" };
@@ -1663,6 +1677,7 @@ export function ViolationModal({
   const [confirmReopen, setConfirmReopen] = useState(false);
   const [showAllOfficers, setShowAllOfficers] = useState(false);
   const [showAssignHistory, setShowAssignHistory] = useState(false);
+  const [showAllHistory, setShowAllHistory] = useState(false);
   // Who was put on this alert and who handed it back, newest first. Read from
   // the alert's own timeline, which the server already writes for every
   // assignment and every reassignment request — INCLUDING a request that left
@@ -1671,7 +1686,11 @@ export function ViolationModal({
   const assignHistory = (alert.timeline ?? [])
     .filter((e) => e.type === "assigned" || e.type === "reassignment_requested")
     .sort((a, b) => new Date(b.t) - new Date(a.t));
-  const closed =alert.status === "acknowledged" || alert.status === "resolved";
+  // The popup opens on the latest few; the rest sit behind "Show N earlier" so
+  // an alert that has been handed around many times cannot grow it endlessly.
+  const HISTORY_PREVIEW = 4;
+  const shownHistory = showAllHistory ? assignHistory : assignHistory.slice(0, HISTORY_PREVIEW);
+  const closed = alert.status === "acknowledged" || alert.status === "resolved";
   // Locally-updated AI context after a successful retry (the parent poll will
   // eventually refresh its own copy, but the user shouldn't have to wait for it).
   const [localAiContext, setLocalAiContext] = useState(null);
@@ -1786,29 +1805,53 @@ export function ViolationModal({
                 <X size={13} />
               </button>
             </div>
-            <ol className="px-4 py-3 space-y-2 max-h-[60vh] overflow-y-auto">
-              {assignHistory.map((e, i) => {
-                const handedBack = e.type === "reassignment_requested";
-                return (
-                  <li key={i} className="px-3 py-2 rounded-lg"
-                    style={{ background: "var(--secondary)", border: "1px solid var(--border)" }}>
-                    <div className="flex items-start gap-2">
-                      <span className="w-2 h-2 rounded-full flex-shrink-0 mt-[7px]"
-                        style={{ background: handedBack ? "#f97316" : "#3b82f6" }} />
-                      <span className="text-[14px] flex-1 break-words" style={{ color: "var(--foreground)" }}>
-                        {e.label}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 ml-4 text-[12px]"
-                      style={{ color: "var(--muted-foreground)", fontFamily: "'DM Mono', monospace" }}>
-                      {handedBack ? "Handed back" : `Assigned${e.by ? ` by ${e.by}` : ""}`}
-                      {" · "}
-                      {new Date(e.t).toLocaleString("en-PH", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true })}
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
+            <div className="px-4 py-3 max-h-[55vh] overflow-y-auto">
+              <ol>
+                {shownHistory.map((e, i) => {
+                  const p = assignEventParts(e);
+                  const last = i === shownHistory.length - 1;
+                  const tone = p.handedBack ? "#f97316" : "#3b82f6";
+                  const Icon = p.handedBack ? UserMinus : UserPlus;
+                  return (
+                    <li key={i} className="flex gap-3">
+                      {/* rail: icon dot + a line down to the next event */}
+                      <div className="flex flex-col items-center flex-shrink-0">
+                        <span className="w-7 h-7 rounded-full flex items-center justify-center"
+                          style={{ background: `${tone}1f`, color: tone }}>
+                          <Icon size={13} />
+                        </span>
+                        {!last && <span className="w-px flex-1 my-1" style={{ background: "var(--border)" }} />}
+                      </div>
+                      <div className={`min-w-0 flex-1 ${last ? "" : "pb-3.5"}`}>
+                        <div className="text-[14px] leading-snug break-words" style={{ color: "var(--foreground)" }}>
+                          {p.handedBack ? (
+                            <><span className="font-semibold">{p.who || "An officer"}</span> handed it back</>
+                          ) : p.names.length ? (
+                            <>Assigned <span className="font-semibold">{p.names.join(", ")}</span></>
+                          ) : "Assigned"}
+                        </div>
+                        {p.reason && (
+                          <div className="mt-1 text-[13px] italic break-words" style={{ color: "var(--muted-foreground)" }}>
+                            “{p.reason}”
+                          </div>
+                        )}
+                        <div className="mt-0.5 text-[12px]" style={{ color: "var(--muted-foreground)" }}>
+                          {!p.handedBack && p.by ? `by ${p.by} · ` : ""}
+                          {new Date(e.t).toLocaleString("en-PH", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true })}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+              {assignHistory.length > HISTORY_PREVIEW && (
+                <button onClick={() => setShowAllHistory((v) => !v)}
+                  className="mt-3 w-full py-1.5 rounded-lg text-[13px] font-medium"
+                  style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}>
+                  {showAllHistory ? "Show less" : `Show ${assignHistory.length - HISTORY_PREVIEW} earlier`}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
