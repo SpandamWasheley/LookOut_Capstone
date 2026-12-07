@@ -644,18 +644,28 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
     );
   });
   // Alerts tab only: fuzzy-searchable by ID/type/description/zone/suspect, then
-  // sorted purely by the visible Latest/Oldest toggle — no hidden secondary sort,
-  // so the order on screen is exactly what the toggle says it is.
+  // sorted by the visible Latest/Oldest toggle.
+  //
+  // ONE deliberate exception to "purely by date": an alert an officer handed
+  // back (needsReassignment) is always listed first, whatever its date, and
+  // whichever way the toggle points. A dispatcher just dropped it back into
+  // their queue because nobody currently owns it, and a Nov 29 alert sorted by
+  // its own timestamp sits below hundreds of newer ones where nobody would
+  // ever see it. Within each group the date order is still the toggle's.
   const searched = showFilters && search.trim()
     ? filtered.filter((a) => alertSearchScore(a, violationDisplay(a.type).label, search) >= 0)
     : filtered;
+  const byReassignFirst = (a, b) => Number(!!b.needsReassignment) - Number(!!a.needsReassignment);
   const visible = showFilters
     ? [...searched].sort((a, b) =>
-        sortOrder === "oldest"
+        byReassignFirst(a, b) ||
+        (sortOrder === "oldest"
           ? new Date(a.timestamp) - new Date(b.timestamp)
-          : new Date(b.timestamp) - new Date(a.timestamp)
+          : new Date(b.timestamp) - new Date(a.timestamp))
       )
-    : [...filtered].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    : [...filtered].sort((a, b) =>
+        byReassignFirst(a, b) || new Date(b.timestamp) - new Date(a.timestamp)
+      );
 
   // Responsive fit for the compact overview panel: measure the available height and a
   // real card, then show as many as fit. Re-measures on container/window resize.
