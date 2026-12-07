@@ -184,7 +184,9 @@ export function DispatchModal({ alert, officers, alerts, onAssign, onClose, onBa
             <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
               {available.length === 0 && offline.length === 0 ? (
                 <div className="py-8 text-center text-[14px]" style={{ color: "var(--muted-foreground)" }}>
-                  No officers match "{search}".
+                  {officers.length === 0
+                    ? "Officers haven't loaded yet — reconnecting. This fills in on its own in a few seconds."
+                    : `No officers match "${search}".`}
                 </div>
               ) : (
                 <>

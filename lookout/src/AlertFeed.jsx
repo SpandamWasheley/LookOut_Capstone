@@ -779,7 +779,6 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
   const lastSlowRef = useRef(0);
   const refresh = async (force = true) => {
     const slowDue = force || Date.now() - lastSlowRef.current > 30000;
-    if (slowDue) lastSlowRef.current = Date.now();
     // ?ongoing=1 filters to active+dispatched only — this feed never shows
     // resolved/acknowledged (Records handles those). getAllAlerts follows
     // pagination so all ongoing alerts appear in the list, not just page 1.
@@ -788,14 +787,22 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
       : { ongoing: 1 };
     const [alertsRes, officersRes, camerasRes, countsRes] = await Promise.all([
       getAllAlerts(alertParams),
-      slowDue ? getOfficers() : null,
-      slowDue ? getCameras() : null,
+      // Each slow fetch fails on its own: one dropped request (a tunnel hiccup)
+      // must not throw away the others, nor leave officers empty.
+      slowDue ? getOfficers().catch(() => null) : null,
+      slowDue ? getCameras().catch(() => null) : null,
       getAlertCounts(),
     ]);
     setOwnAlerts((alertsRes.results ?? alertsRes).map(mapAlert));
     if (officersRes) setOfficers((officersRes.results ?? officersRes).map(mapOfficer));
     if (camerasRes) setCameras(camerasRes.results ?? camerasRes);
     if (countsRes) setAlertCounts(countsRes);
+    // The 30 s wait starts only once both slow lists have actually landed.
+    // It used to start before the request was even sent, so a single failed
+    // fetch left the officer list empty for the next 30 s -- long enough to
+    // open Assign and see nobody to assign to. Until they land, every 4 s
+    // tick tries again.
+    if (slowDue && officersRes && camerasRes) lastSlowRef.current = Date.now();
   };
 
   useEffect(() => {
