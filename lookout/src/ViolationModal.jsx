@@ -4,7 +4,7 @@ import {
   SkipBack, Download, Radio, CheckCircle, AlertTriangle,
   ChevronDown, Loader2, Search, Info,
   Clock, ListChecks, Check, Minus, MapPin, Sparkles, RotateCcw,
-  Maximize2, Minimize2, Archive, MessageSquare, Film,
+  Maximize2, Minimize2, Archive, MessageSquare, Film, History,
 } from "lucide-react";
 import { violationDisplay, resolveViolationType } from "./constants/violationTypes";
 import { levelColor } from "./alertModel";
@@ -1662,7 +1662,16 @@ export function ViolationModal({
   const [showResolveChecklist, setShowResolveChecklist] = useState(false);
   const [confirmReopen, setConfirmReopen] = useState(false);
   const [showAllOfficers, setShowAllOfficers] = useState(false);
-  const closed = alert.status === "acknowledged" || alert.status === "resolved";
+  const [showAssignHistory, setShowAssignHistory] = useState(false);
+  // Who was put on this alert and who handed it back, newest first. Read from
+  // the alert's own timeline, which the server already writes for every
+  // assignment and every reassignment request — INCLUDING a request that left
+  // another officer still on the alert, which raises no "Needs Reassignment"
+  // flag and would otherwise leave no visible trace of who dropped off.
+  const assignHistory = (alert.timeline ?? [])
+    .filter((e) => e.type === "assigned" || e.type === "reassignment_requested")
+    .sort((a, b) => new Date(b.t) - new Date(a.t));
+  const closed =alert.status === "acknowledged" || alert.status === "resolved";
   // Locally-updated AI context after a successful retry (the parent poll will
   // eventually refresh its own copy, but the user shouldn't have to wait for it).
   const [localAiContext, setLocalAiContext] = useState(null);
@@ -1672,8 +1681,17 @@ export function ViolationModal({
   const officersCard = (
     <div className="rounded-lg px-3 py-2.5 min-w-0"
       style={{ background: "var(--secondary)", border: "1px solid var(--border)" }}>
-      <div className="text-[13px] mb-1" style={{ color: "var(--muted-foreground)" }}>
-        Assigned officers {assignedOfficerNames.length > 0 && `(${assignedOfficerNames.length})`}
+      <div className="flex items-center justify-between gap-2 text-[13px] mb-1" style={{ color: "var(--muted-foreground)" }}>
+        <span>Assigned officers {assignedOfficerNames.length > 0 && `(${assignedOfficerNames.length})`}</span>
+        {assignHistory.length > 0 && (
+          <button onClick={() => setShowAssignHistory(true)}
+            title="Assignment history — who was assigned and who handed it back"
+            aria-label="Assignment history"
+            className="p-0.5 rounded flex-shrink-0"
+            style={{ color: assignHistory.some((e) => e.type === "reassignment_requested") ? "#f97316" : "var(--muted-foreground)" }}>
+            <History size={16} />
+          </button>
+        )}
       </div>
       {assignedOfficerNames.length === 0 ? (
         alert.needsReassignment ? (
@@ -1738,6 +1756,59 @@ export function ViolationModal({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Assignment history popup */}
+      {showAssignHistory && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+          style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
+          onClick={() => setShowAssignHistory(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl"
+            style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3"
+              style={{ borderBottom: "1px solid var(--border)" }}>
+              <div className="flex items-center gap-2">
+                <History size={14} style={{ color: "var(--muted-foreground)" }} />
+                <span className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>
+                  Assignment history
+                </span>
+              </div>
+              <button onClick={() => setShowAssignHistory(false)}
+                className="p-1 rounded-lg"
+                style={{ color: "var(--muted-foreground)", background: "var(--secondary)" }}>
+                <X size={13} />
+              </button>
+            </div>
+            <ol className="px-4 py-3 space-y-2 max-h-[60vh] overflow-y-auto">
+              {assignHistory.map((e, i) => {
+                const handedBack = e.type === "reassignment_requested";
+                return (
+                  <li key={i} className="px-3 py-2 rounded-lg"
+                    style={{ background: "var(--secondary)", border: "1px solid var(--border)" }}>
+                    <div className="flex items-start gap-2">
+                      <span className="w-2 h-2 rounded-full flex-shrink-0 mt-[7px]"
+                        style={{ background: handedBack ? "#f97316" : "#3b82f6" }} />
+                      <span className="text-[14px] flex-1 break-words" style={{ color: "var(--foreground)" }}>
+                        {e.label}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 ml-4 text-[12px]"
+                      style={{ color: "var(--muted-foreground)", fontFamily: "'DM Mono', monospace" }}>
+                      {handedBack ? "Handed back" : `Assigned${e.by ? ` by ${e.by}` : ""}`}
+                      {" · "}
+                      {new Date(e.t).toLocaleString("en-PH", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true })}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
           </div>
         </div>
       )}
