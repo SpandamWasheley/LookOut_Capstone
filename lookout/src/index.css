@@ -407,3 +407,36 @@ main button:not(:disabled):active { filter: brightness(0.85); transform: transla
     scroll-behavior: auto !important;
   }
 }
+
+/* ── Unattended alert badge: opacity pulse 1 → 0.45 → 1 every 1.6s ────────── */
+@keyframes lookout-unattended-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.unattended-badge {
+  animation: lookout-unattended-pulse 1.6s ease-in-out infinite;
+}
+
+/* ── Unattended card: a tint, and the card's own border recoloured red (in
+   AlertFeed.jsx). Shape and the left accent are the normal card's. ────── */
+.alert-row--unattended {
+  background: #FCEBEB;
+}
+.dark .alert-row--unattended {
+  background: rgba(226, 75, 74, 0.14);
+}
+
+/* ── Settled record details: list on the left, its image on the right; the
+   image drops under the list on a very narrow screen. ──────────────────── */
+.detail-split {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 420px) {
+  .detail-split { grid-template-columns: 1fr; }
+}
+
+/* A scroller inside a rounded frame: keep the bar off the frame's corners. */
+.inset-scroll::-webkit-scrollbar-track { margin: 10px 0; background: transparent; }

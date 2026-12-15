@@ -463,6 +463,31 @@ export const getCitations = (params = {}) => {
 // Resolves to { violator_deleted } — true when it was the violator's only citation.
 export const deleteCitation = (id) => apiFetch(`/citations/${id}/`, { method: "DELETE" });
 
+// Closing a violation record (admin only; the server refuses anyone else).
+// `form` is a FormData: method, amount, or_number, hours, remarks, and an
+// optional `proof` image. The receipt is private: it is fetched here with the
+// account's Authorization header and shown as a blob, never by a URL.
+export const settleCitation = (id, form) => apiUpload(`/citations/${id}/settle/`, form);
+export const reopenCitation = (id, reason) =>
+  apiFetch(`/citations/${id}/reopen/`, { method: "POST", body: JSON.stringify({ reason }) });
+// kind: "proof" (receipt), "evidence" (community-service photo), "ticket" (photo of the ticket) or "report".
+export async function getCitationFileBlob(id, kind = "proof", eventId) {
+  const qs = new URLSearchParams({ kind });
+  if (eventId) qs.set("event", eventId);
+  const response = await authedFetch(`${API_BASE_URL}/citations/${id}/proof/?${qs}`, (token) => ({
+    headers: { ...TUNNEL_HEADERS, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  }));
+  if (!response.ok) throw new Error("Nothing on file.");
+  return response.blob();
+}
+// The report attached to an open record (PDF, JPG or PNG). Admin only.
+export const attachReport = (id, file) => {
+  const form = new FormData();
+  form.append("report", file);
+  return apiUpload(`/citations/${id}/report/`, form);
+};
+export const removeReport = (id) => apiFetch(`/citations/${id}/report/`, { method: "DELETE" });
+
 export const getViolators = () => apiFetch("/violators/");
 export const getViolator = (id) => apiFetch(`/violators/${id}/`);
 export const searchViolators = (q) => apiFetch(`/violators/search/?q=${encodeURIComponent(q)}`);

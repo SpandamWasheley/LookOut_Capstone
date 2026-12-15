@@ -21,6 +21,9 @@ export function mapAlert(raw) {
     imageUrl: raw.image_url,
     videoUrl: raw.video_url,
     rawVideoUrl: raw.raw_video_url,
+    // Unblurred originals: present only for an administrator, and only where kept.
+    originalVideoUrl: raw.original_video_url || "",
+    originalRawVideoUrl: raw.original_raw_video_url || "",
     // Improper disposal only: who was beside the rubbish as it appeared.
     // `suspectStatus` is "person" | "carrier" | "none" — "none" is recorded
     // deliberately, so the card can say nothing was captured instead of

@@ -9,6 +9,7 @@ import { StatusFilterDropdown } from "./StatusFilterDropdown";
 import { DateFilterDropdown } from "./DateFilterDropdown";
 import { useTestingTools } from "./useTestingTools";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { formatElapsed } from "./utils/formatElapsed";
 import { getAlerts, getAllAlerts, getAlertCounts, getOfficers, getCameras, updateAlert } from "./api";
 
 function mapOfficer(raw) {
@@ -39,13 +40,42 @@ function formatDateTime(ts) {
 //
 // Nothing schedules a re-render to clear it: the list re-polls every 4s, so a
 // card stops being new within a tick of the window closing.
-const NEW_ALERT_WINDOW_MS = 5 * 60 * 1000;
+// An alert stays red until somebody ACTS on it (assigns or dismisses it) — it
+// does not go quiet because a clock ran out. Under UNATTENDED_AFTER_MIN it is
+// "new"; past that, with nobody having touched it, it escalates to
+// "unattended": a heavier border, a pulsing badge with the elapsed time, and
+// a place at the top of the list. Monitoring-level events are a quiet
+// watchlist and are never red. A reassignment request keeps its own orange.
+const UNATTENDED_AFTER_MIN = 30;
+const NEW_ALERT_WINDOW_MS = UNATTENDED_AFTER_MIN * 60 * 1000;
 
-function isNewAlert(alert) {
-  if (alert.status !== "active") return false;
-  // A negative age means the server clock is ahead of the browser's, which
-  // only happens on an alert that has just been filed — still new.
-  return Date.now() - new Date(alert.timestamp).getTime() < NEW_ALERT_WINDOW_MS;
+function isRedCandidate(alert) {
+  return alert.status === "active" && alert.level !== "monitoring" && !alert.needsReassignment;
+}
+
+function ageMs(alert, now) {
+  return now - new Date(alert.timestamp).getTime();
+}
+
+// A negative age means the server clock is ahead of the browser's, which only
+// happens on an alert that has just been filed — still new.
+function isNewAlert(alert, now = Date.now()) {
+  return isRedCandidate(alert) && ageMs(alert, now) < NEW_ALERT_WINDOW_MS;
+}
+
+function isUnattended(alert, now = Date.now()) {
+  return isRedCandidate(alert) && ageMs(alert, now) >= NEW_ALERT_WINDOW_MS;
+}
+
+// One shared interval for the whole list (not one timer per card): the
+// counters and the new → unattended switch move without a refresh.
+function useMinuteClock() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+  return now;
 }
 
 // Lightweight fuzzy match: every character of the query must appear in order
@@ -225,9 +255,38 @@ function DismissModal({ alert, onConfirm, onClose }) {
 // ── Alert card ────────────────────────────────────────────────────────────────
 const THIN_CARD_H = 56;
 
+// The Overview's compact cards are narrow, so they use the short form of each
+// violation's name. The full name ("Plausible Group Drinking") stays on the
+// Violations tab and everywhere else.
+const OVERVIEW_LABELS = {
+  parking: "Parking obstruction",
+  smoking: "Cigarette smoking",
+  drinking: "Group drinking",
+  theft: "Dangerous weapon",
+  disposal: "Abandoned waste",
+};
+
 // Sits before the violation name, where it is read first. `flex-shrink-0`
 // because the title beside it truncates and the badge must not be what gives
 // way on a narrow panel.
+function UnattendedBadge({ since, now, pill = false }) {
+  // `pill`: the full card's status area, where it must match the
+  // Unassigned pill beside it (same size, padding, radius).
+  return (
+    <span
+      className={`unattended-badge inline-flex items-center gap-1.5 font-semibold flex-shrink-0 leading-none whitespace-nowrap ${pill ? "text-[13px] px-2 py-0.5 rounded-full" : "text-[11px] px-2 py-1 rounded-full"}`}
+      style={{ background: "#ef4444", color: "#fff" }}
+      title={`Unattended · ${formatElapsed(since, now)}`}
+    >
+      {/* A drawn icon, not the ⚠ character: that glyph's mark sits hard
+          against its triangle and its baseline differs per font, which is
+          what made it look cramped and off-centre beside the text. */}
+      <AlertTriangle size={pill ? 14 : 12} strokeWidth={2} className="shrink-0" />
+      <span className="leading-none" style={{ transform: "translateY(-0.5px)" }}>{pill ? "UNATTENDED · " : ""}{formatElapsed(since, now)}</span>
+    </span>
+  );
+}
+
 function NewBadge() {
   return (
     <span
@@ -248,37 +307,38 @@ function AlertCard(props) {
   );
 }
 
-function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
+function AlertCardView({ alert, onView, thin = false, extraPad = 0, now }) {
   const vcfg = violationDisplay(alert.type);
   const VIcon = vcfg.icon;
   const officerCount = alert.officersAssignedNames.length;
   const assigned = alert.status === "dispatched";
-  const isNew = isNewAlert(alert);
+  const isNew = isNewAlert(alert, now);
+  const unattended = isUnattended(alert, now);
   // No dispatcher/admin approval sits between an officer asking off an alert
   // and it going back to the pool — so the card itself has to flag that
   // loudly, the same way a brand-new alert does, or a request that needed
   // nobody's sign-off could also get nobody's attention.
   const flaggedForReassignment = alert.needsReassignment && !isNew;
-  const outlineColor = isNew ? "rgba(239,68,68,0.45)" : flaggedForReassignment ? "rgba(249,115,22,0.5)" : "var(--border)";
+  const outlineColor = unattended ? "#E24B4A" : isNew ? "rgba(239,68,68,0.45)" : flaggedForReassignment ? "rgba(249,115,22,0.5)" : "var(--border)";
 
   return (
     <div
       onClick={onView}
       data-alert-card
-      className={`group rounded-2xl cursor-pointer transition-all duration-150 overflow-hidden flex flex-shrink-0 ${thin ? "mb-1.5 h-[56px]" : "mb-3 min-h-[56px]"}`}
+      className={`group relative rounded-2xl ${unattended ? "alert-row--unattended" : ""} cursor-pointer transition-all duration-150 overflow-hidden flex flex-shrink-0 ${thin ? "mb-1.5 h-[56px]" : "mb-3 min-h-[56px]"}`}
       style={{
         // A just-arrived alert is tinted and outlined as well as badged, so it
         // reads as new from across the room rather than only on close reading.
         // A reassignment request gets the same treatment, in orange instead
         // of red, since nobody approves it before it happens.
-        background: isNew ? "rgba(239,68,68,0.06)" : flaggedForReassignment ? "rgba(249,115,22,0.07)" : "var(--card)",
+        background: unattended ? undefined : isNew ? "rgba(239,68,68,0.06)" : flaggedForReassignment ? "rgba(249,115,22,0.07)" : "var(--card)",
         border: `1px solid ${outlineColor}`,
         // Compact panel only: grows the card past its base 56px to soak up
         // leftover space that wouldn't otherwise fit another card — inline
         // style wins over the Tailwind h-[56px] class above.
         ...(thin && extraPad > 0 ? { height: THIN_CARD_H + extraPad } : {}),
       }}
-      onMouseEnter={(e) => { e.currentTarget.style.borderColor = vcfg.border; }}
+      onMouseEnter={(e) => { if (!unattended) e.currentTarget.style.borderColor = vcfg.border; }}
       // Back to the highlighted outline (new / needs-reassignment), not the
       // default one — hovering away must not quietly strip it.
       onMouseLeave={(e) => {
@@ -304,22 +364,24 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
                   the list stays the same height regardless of title length
                   (e.g. "Parking Obstruction in Road" vs "Smoking"). */}
               <div className="flex items-center gap-2">
-                {isNew && <NewBadge />}
-                <span className="text-[15px] font-semibold truncate" style={{ color: "var(--foreground)" }}>
-                  {vcfg.label}
+                {!unattended && isNew && <NewBadge />}
+                <span className="text-[14px] font-semibold truncate" style={{ color: "var(--foreground)" }}>
+                  {OVERVIEW_LABELS[resolveViolationType({ code: alert.type }).code] ?? vcfg.label}
                 </span>
-                {alert.levelLabel && (
-                  <span className="text-[12px] font-semibold flex-shrink-0" style={{ color: levelColor(alert.levelLabel) }}>
-                    {alert.levelLabel}
-                  </span>
-                )}
               </div>
-              {/* Row 2: alert ID + reported time + optional officers */}
-              <div className="flex items-center gap-2 text-[12px] overflow-hidden" style={{ color: "var(--muted-foreground)" }}>
+              {/* Row 2: alert ID + level + optional officers. The reported
+                  time is left off here: the badge says how long it has waited,
+                  and the Violations tab has the full date. */}
+              <div className="flex items-center gap-2 text-[11px] overflow-hidden" style={{ color: "var(--muted-foreground)" }}>
                 <span className="font-medium flex-shrink-0" style={{ fontFamily: "'DM Mono', monospace", color: "var(--foreground)" }}>
                   {alert.id}
                 </span>
-                <span className="flex items-center gap-1 flex-shrink-0"><Clock size={11} /> Reported {formatDateTime(alert.timestamp)}</span>
+                {alert.levelLabel && (
+                  <span className="text-[11px] font-semibold flex-shrink-0 px-2 py-0.5 rounded-full leading-none"
+                    style={{ color: levelColor(alert.levelLabel), background: `color-mix(in srgb, ${levelColor(alert.levelLabel)} 16%, transparent)` }}>
+                    {alert.levelLabel}
+                  </span>
+                )}
                 {officerCount > 0 ? (
                   <span className="flex items-center gap-1 flex-shrink-0" style={{ color: "#3b82f6" }}>
                     · <Radio size={10} /> {officerCount} officer{officerCount !== 1 ? "s" : ""}
@@ -333,7 +395,8 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
             </div>
 
             {/* Right: chevron */}
-            <div className="flex items-center gap-2.5 flex-shrink-0">
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {unattended && <UnattendedBadge since={alert.timestamp} now={now} />}
               <ChevronRight size={16} className="transition-transform duration-150 group-hover:translate-x-0.5"
                 style={{ color: "var(--muted-foreground)" }} />
             </div>
@@ -344,7 +407,7 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
             <div className="flex-1 min-w-0">
               {/* Row 1: title + status */}
               <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                {isNew && <NewBadge />}
+                {!unattended && isNew && <NewBadge />}
                 <span className="text-[15px] font-semibold" style={{ color: "var(--foreground)" }}>
                   {vcfg.label}
                 </span>
@@ -366,7 +429,9 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
             </div>
 
             {/* Right: the assignment state (where the "% conf" used to be). */}
-            <div className="flex flex-col items-center gap-1 flex-shrink-0 text-center">
+            <div className="flex items-center gap-2 flex-shrink-0">
+            {unattended && <UnattendedBadge since={alert.timestamp} now={now} pill />}
+            <div className="flex flex-col items-center gap-1 text-center">
               <span className="text-[13px] font-semibold px-2 py-0.5 rounded-full"
                 style={{ background: assigned ? "rgba(59,130,246,0.12)" : alert.needsReassignment ? "rgba(249,115,22,0.12)" : "rgba(239,68,68,0.10)",
                          color: assigned ? "#3b82f6" : alert.needsReassignment ? "#f97316" : "#ef4444" }}>
@@ -378,6 +443,7 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0 }) {
                   {`${officerCount} officer${officerCount !== 1 ? "s" : ""}`}
                 </span>
               )}
+            </div>
             </div>
           </>
         )}
@@ -487,7 +553,7 @@ function RightPanel({ alerts, cameras, counts }) {
             <span className="flex items-center gap-2" style={{ color: "var(--muted-foreground)" }}>
               <Clock size={12} /> Last detection
             </span>
-            <span className="font-semibold" style={{ color: "var(--foreground)", fontFamily: "'DM Mono', monospace" }}>
+            <span className="font-semibold whitespace-nowrap text-[13px] ml-2" style={{ color: "var(--foreground)", fontFamily: "'DM Mono', monospace", letterSpacing: "-0.06em" }}>
               {lastDetected}
             </span>
           </div>
@@ -524,7 +590,7 @@ function RightPanel({ alerts, cameras, counts }) {
             <span className="text-[13px]" style={{ color: "var(--muted-foreground)" }}>No incidents awaiting review</span>
           </div>
         ) : (
-          <div className="scrollbar-visible flex flex-col gap-2 overflow-y-auto flex-1 min-h-0">
+          <div className="scrollbar-visible flex flex-col gap-2 overflow-y-auto flex-1 min-h-0 pr-2">
             {recentAlerts.slice(0, 5).map((a) => {
               const vcfg = violationDisplay(a.type);
               const VIcon = vcfg.icon;
@@ -572,6 +638,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
   const [officers, setOfficers] = useState([]);
   const [cameras, setCameras] = useState([]);
   const [alertCounts, setAlertCounts] = useState(null);
+  const now = useMinuteClock();
   const [selectedAlert, setSelectedAlert] = useState(null);
   const [dispatchingAlert, setDispatchingAlert] = useState(null);
   const [dismissTarget, setDismissTarget] = useState(null);
@@ -656,15 +723,22 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
     ? filtered.filter((a) => alertSearchScore(a, violationDisplay(a.type).label, search) >= 0)
     : filtered;
   const byReassignFirst = (a, b) => Number(!!b.needsReassignment) - Number(!!a.needsReassignment);
+  // Unattended alerts are pinned under those, the one waiting longest first.
+  const byUnattendedFirst = (a, b) => {
+    const ua = isUnattended(a, now), ub = isUnattended(b, now);
+    if (ua !== ub) return ua ? -1 : 1;
+    return ua ? new Date(a.timestamp) - new Date(b.timestamp) : 0;
+  };
   const visible = showFilters
     ? [...searched].sort((a, b) =>
         byReassignFirst(a, b) ||
+        byUnattendedFirst(a, b) ||
         (sortOrder === "oldest"
           ? new Date(a.timestamp) - new Date(b.timestamp)
           : new Date(b.timestamp) - new Date(a.timestamp))
       )
     : [...filtered].sort((a, b) =>
-        byReassignFirst(a, b) || new Date(b.timestamp) - new Date(a.timestamp)
+        byReassignFirst(a, b) || byUnattendedFirst(a, b) || new Date(b.timestamp) - new Date(a.timestamp)
       );
 
   // Responsive fit for the compact overview panel: measure the available height and a
@@ -1000,7 +1074,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
           <div ref={compactListRef} className="flex-1 min-h-0 overflow-hidden flex flex-col"
             style={compactMaxH ? { maxHeight: compactMaxH } : undefined}>
             {visible.slice(0, compactShown).map((a) => (
-              <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} thin extraPad={compactExtraPad} />
+              <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} thin extraPad={compactExtraPad} now={now} />
             ))}
             {compactHidden > 0 && (
               <button
@@ -1048,6 +1122,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
                     alert={a}
                     onView={() => { setShowAllRecent(false); setSelectedAlert(a); }}
                     thin
+                    now={now}
                   />
                 ))}
               </div>
@@ -1061,6 +1136,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
 
   // ── Full page ──────────────────────────────────────────────────────────────
   const activeCount = alerts.filter((a) => a.status === "active").length;
+  const unattendedCount = alerts.filter((a) => isUnattended(a, now)).length;
 
   return (
     <div className="flex flex-col h-full relative" style={{ background: "var(--background)" }}>
@@ -1092,7 +1168,13 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
               {activeCount > 0 && (
                 <span className="flex items-center gap-1.5 text-[14px] font-medium px-2.5 py-1 rounded-full"
                   style={{ background: "rgba(239,68,68,0.15)", color: "#ef4444" }}>
-                  <Bell size={11} /> {activeCount} unassigned
+                  <Bell size={13} className="shrink-0" /> <span className="leading-none">{activeCount} unassigned</span>
+                </span>
+              )}
+              {unattendedCount > 0 && (
+                <span className="flex items-center gap-1.5 text-[14px] font-semibold px-2.5 py-1 rounded-full"
+                  style={{ background: "#ef4444", color: "#fff" }}>
+                  <AlertTriangle size={13} className="shrink-0" /> <span className="leading-none">{unattendedCount} unattended</span>
                 </span>
               )}
             </div>
@@ -1185,7 +1267,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
           </div>
 
           {/* Alert list */}
-          <div className="flex-1 min-h-0 overflow-y-auto pb-4">
+          <div className="flex-1 min-h-0 overflow-y-auto pb-4 pr-3" style={{ scrollbarGutter: "stable" }}>
             {errorBanner}
             {visible.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 gap-2">
@@ -1202,7 +1284,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
                 </div>
               </div>
             ) : (
-              visible.map((a) => <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} />)
+              visible.map((a) => <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} now={now} />)
             )}
           </div>
         </div>

@@ -6,7 +6,9 @@ import { ChevronDown, UserCog } from "lucide-react";
 // one person" isn't a set of up-to-2 like Status/Type/Outcome are.
 // `dispatchers` is the raw /api/dispatchers/ list; `selected` is a user id
 // or null for "All dispatchers".
-export function DispatcherFilterDropdown({ dispatchers, selected, onSelect }) {
+// `placeholder` is the button's wording while nobody is picked and `allLabel` the menu's
+// "everyone" row: both default to the dispatcher wording, and the person page says "Filed By".
+export function DispatcherFilterDropdown({ dispatchers, selected, onSelect, placeholder = "All Dispatchers", allLabel = "All Dispatchers" }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
@@ -20,7 +22,7 @@ export function DispatcherFilterDropdown({ dispatchers, selected, onSelect }) {
   }, [open]);
 
   const selectedUser = dispatchers.find((d) => d.id === selected);
-  const label = selectedUser ? (selectedUser.display_name || selectedUser.username) : "All Dispatchers";
+  const label = selectedUser ? (selectedUser.display_name || selectedUser.username) : placeholder;
 
   return (
     <div className="relative flex-shrink-0" ref={rootRef}>
@@ -47,7 +49,7 @@ export function DispatcherFilterDropdown({ dispatchers, selected, onSelect }) {
               className="w-full text-left px-3.5 py-1.5 text-[14px] font-medium transition-colors"
               style={{ color: !selected ? "var(--primary)" : "var(--foreground)", background: !selected ? "var(--secondary)" : "transparent" }}
             >
-              All Dispatchers
+              {allLabel}
             </button>
             {dispatchers.map((d) => {
               const isSelected = d.id === selected;

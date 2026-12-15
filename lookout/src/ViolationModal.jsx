@@ -4,7 +4,7 @@ import {
   SkipBack, Download, Radio, CheckCircle, AlertTriangle,
   ChevronDown, Loader2, Search, Info,
   Clock, ListChecks, Check, Minus, MapPin, Sparkles, RotateCcw,
-  Maximize2, Minimize2, Archive, MessageSquare, Film, History, UserPlus, UserMinus,
+  Maximize2, Minimize2, Archive, MessageSquare, Film, History, UserPlus, UserMinus, Eye, EyeOff,
 } from "lucide-react";
 import { violationDisplay, resolveViolationType } from "./constants/violationTypes";
 import { levelColor } from "./alertModel";
@@ -93,7 +93,7 @@ function formatStamp(ts) {
 // Evidence clips have no audio track (frame-only capture, no microphone
 // anywhere in this pipeline), so there's no mute/volume control here — it
 // would be a dead control implying an audio path that doesn't exist.
-export function RecordingPlayer({ alert, timeline = false, testingTools = false }) {
+export function RecordingPlayer({ alert, timeline = false, testingTools = false, canToggleBlur = false }) {
   const videoRef = useRef(null);
   const hasRaw = !!alert.rawVideoUrl;
   const hasAnnotated = !!alert.videoUrl;
@@ -141,7 +141,16 @@ export function RecordingPlayer({ alert, timeline = false, testingTools = false 
   const scrubDraggingRef = useRef(false);
 
   const showingRaw = useRaw && hasRaw;
-  const src = showingRaw ? alert.rawVideoUrl : (hasAnnotated ? alert.videoUrl : alert.rawVideoUrl);
+  // Heads are blurred in every saved clip. An administrator can switch that
+  // off to see the unblurred original, which the server only offers them
+  // (alert.original*Url is absent for anyone else). Off again on every new
+  // alert: unblurred is something chosen, never remembered.
+  const [blurOffFor, setBlurOffFor] = useState(null);
+  const blurOff = blurOffFor === alert.id;
+  const blurredSrc = showingRaw ? alert.rawVideoUrl : (hasAnnotated ? alert.videoUrl : alert.rawVideoUrl);
+  const originalSrc = showingRaw ? alert.originalRawVideoUrl : (hasAnnotated ? alert.originalVideoUrl : alert.originalRawVideoUrl);
+  const canBlurToggle = canToggleBlur && !!originalSrc;
+  const src = canBlurToggle && blurOff ? originalSrc : blurredSrc;
   const { blobUrl: blobSrc, loading: clipLoading } = useClipBlobUrl(src);
 
   // Where in THIS clip the detector fired, in seconds, or null.
@@ -398,6 +407,21 @@ export function RecordingPlayer({ alert, timeline = false, testingTools = false 
           >
             <Film size={11} /> In Tape
           </button>
+          {canBlurToggle && (
+            <button
+              type="button"
+              onClick={() => setBlurOffFor(blurOff ? null : alert.id)}
+              title={blurOff ? "Showing the unblurred original — click to blur faces again" : "Faces are blurred — click to show the original (administrators only)"}
+              aria-pressed={!blurOff}
+              className="flex items-center gap-1 text-[13px] px-2 py-1 rounded-md"
+              style={{ color: blurOff ? "#f59e0b" : "var(--muted-foreground)" }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "var(--border)"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+            >
+              {blurOff ? <Eye size={11} /> : <EyeOff size={11} />}
+              {blurOff ? "Blur off" : "Blur on"}
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleExpand}
@@ -503,6 +527,7 @@ function CitationFormModal({ alert, vcfg, officers = [], currentOfficerId, onRes
   const [suffix, setSuffix] = useState("");
   const [officerId, setOfficerId] = useState(currentOfficerId ? String(currentOfficerId) : "");
   const [violatorBarangay, setViolatorBarangay] = useState("");
+  const [violatorPhone, setViolatorPhone] = useState("");
   const [checkedTypeIds, setCheckedTypeIds] = useState(new Set());
   const [notes, setNotes] = useState("");
 
@@ -606,6 +631,7 @@ function CitationFormModal({ alert, vcfg, officers = [], currentOfficerId, onRes
         officer: Number(officerId),
         barangay_of_violation: "TETUAN",
         violator_barangay: violatorBarangay,
+        violator_phone: violatorPhone.trim(),
         violations: [...checkedTypeIds],
         notes: notes.trim(),
       });
@@ -786,6 +812,20 @@ function CitationFormModal({ alert, vcfg, officers = [], currentOfficerId, onRes
               style={{ background: "var(--secondary)", border: "1px solid var(--border)", color: "var(--foreground)" }}>
               <option value="TETUAN">Tetuan</option>
             </select>
+          </div>
+
+          {/* 4a. Violator's phone number (optional) */}
+          <div>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: "var(--muted-foreground)" }}>
+              Violator's phone number <span style={{ color: "var(--muted-foreground)", fontWeight: 400 }}>(optional)</span>
+            </label>
+            <input type="tel" inputMode="tel" value={violatorPhone} onChange={(e) => setViolatorPhone(e.target.value)}
+              placeholder="0917 123 4567" maxLength={20}
+              className="w-full px-3 py-2.5 rounded-xl text-sm outline-none"
+              style={{ background: "var(--secondary)", border: `1px solid ${fieldError("violator_phone") ? "#ef4444" : "var(--border)"}`, color: "var(--foreground)" }} />
+            {fieldError("violator_phone") && (
+              <div className="text-[13px] mt-1" style={{ color: "#ef4444" }}>{fieldError("violator_phone")}</div>
+            )}
           </div>
 
           {/* 4. Violator's barangay */}
@@ -1905,7 +1945,7 @@ export function ViolationModal({
           <div className="overflow-y-auto flex-1 p-6">
             <div className="grid grid-cols-1 lg:grid-cols-[60fr_40fr] gap-5 items-start">
               <div className="min-w-0">
-                <RecordingPlayer alert={alert} timeline testingTools={testingTools} />
+                <RecordingPlayer alert={alert} timeline testingTools={testingTools} canToggleBlur={userRole === "admin"} />
               </div>
 
               <div className="flex flex-col gap-3 min-w-0">

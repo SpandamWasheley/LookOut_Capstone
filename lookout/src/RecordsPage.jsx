@@ -209,7 +209,9 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-y-auto rounded-xl" style={{ border: "1px solid var(--border)" }}>
+        {/* The frame clips to its rounded corners; the scroller inside keeps its bar off them. */}
+        <div className="flex-1 min-h-0 rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
+        <div className="h-full overflow-y-auto scrollbar-visible inset-scroll">
           {/* Header */}
           <div
             className="grid gap-x-4 px-4 py-2.5 text-[13px] font-semibold sticky top-0"
@@ -361,6 +363,7 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
               <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>Try adjusting the filter or search</div>
             </div>
           )}
+        </div>
         </div>
       </div>
 
