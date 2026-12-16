@@ -411,7 +411,7 @@ export function RecordingPlayer({ alert, timeline = false, testingTools = false,
             <button
               type="button"
               onClick={() => setBlurOffFor(blurOff ? null : alert.id)}
-              title={blurOff ? "Showing the unblurred original — click to blur faces again" : "Faces are blurred — click to show the original (administrators only)"}
+              title={blurOff ? "Showing the unblurred original — click to blur faces again" : "Faces are blurred — click to show the original"}
               aria-pressed={!blurOff}
               className="flex items-center gap-1 text-[13px] px-2 py-1 rounded-md"
               style={{ color: blurOff ? "#f59e0b" : "var(--muted-foreground)" }}
@@ -1945,7 +1945,7 @@ export function ViolationModal({
           <div className="overflow-y-auto flex-1 p-6">
             <div className="grid grid-cols-1 lg:grid-cols-[60fr_40fr] gap-5 items-start">
               <div className="min-w-0">
-                <RecordingPlayer alert={alert} timeline testingTools={testingTools} canToggleBlur={userRole === "admin"} />
+                <RecordingPlayer alert={alert} timeline testingTools={testingTools} canToggleBlur />
               </div>
 
               <div className="flex flex-col gap-3 min-w-0">

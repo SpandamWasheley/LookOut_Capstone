@@ -45,7 +45,7 @@ const STATIC_DEFAULTS = {
   disposal_owner_radius: 80, disposal_owner_away_seconds: 3,
   disposal_owner_max_hold: 3,
   disposal_object_crop_enabled: true,
-  evidence_retention_days: 30, evidence_auto_purge: false, show_testing_tools: false, auto_start_detection: false,
+  evidence_retention_days: 30, evidence_auto_purge: false, dispatcher_blur_toggle: false, show_testing_tools: false, auto_start_detection: false,
   far_mode: true,
   recording_enabled: true, recording_mode: "clip", recording_segment_minutes: 10,
   recording_retention_days: 30, recording_max_gb: 50, recording_timestamp: true,
@@ -618,7 +618,7 @@ export function SystemConfig({ role = "admin" }) {
     system: (
       <TwoCols
         left={
-          <Card title="Alerts and records" onReset={() => resetKeys(["evidence_retention_days", "evidence_auto_purge", "auto_start_detection", "far_mode"])}>
+          <Card title="Alerts and records" onReset={() => resetKeys(["evidence_retention_days", "evidence_auto_purge", "dispatcher_blur_toggle", "auto_start_detection", "far_mode"])}>
             <Slider label="Evidence retention" value={form.evidence_retention_days} min={7} max={90} unit=" days"
               differs={differs("evidence_retention_days")}
               desc="How long alert images and clips are kept before they may be deleted (RA 10173 storage limitation). The alert records themselves are always kept."
@@ -627,6 +627,10 @@ export function SystemConfig({ role = "admin" }) {
               desc="When on, images and clips older than the retention period are deleted on a schedule."
               value={form.evidence_auto_purge} differs={differs("evidence_auto_purge")}
               onChange={(v) => set("evidence_auto_purge", v)} />
+            <Toggle label="Let dispatchers turn off blur"
+              desc="Faces in evidence videos are always blurred for dispatchers. When on, dispatchers get the same Blur on/off button as administrators and can view the unblurred video. Officers never can."
+              value={form.dispatcher_blur_toggle} differs={differs("dispatcher_blur_toggle")}
+              onChange={(v) => set("dispatcher_blur_toggle", v)} />
             <Toggle label="Start detection automatically"
               desc="When on, live monitoring starts a few seconds after LookOut starts."
               value={form.auto_start_detection} differs={differs("auto_start_detection")}
