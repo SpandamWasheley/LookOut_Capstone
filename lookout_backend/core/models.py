@@ -6,6 +6,7 @@ from datetime import time
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+from django.db.models.functions import Lower
 
 from core.constants import ZAMBOANGA_BARANGAYS
 from core.vision.scoring import LEVEL_CHOICES as SCORE_LEVEL_CHOICES
@@ -435,6 +436,29 @@ class Alert(models.Model):
     # is the whole point of the scoring layer.
     object_confidence = models.FloatField(null=True, blank=True)
 
+    # --- "flagged vehicle" crop (illegal parking only) ----------------------
+    # Which vehicle, specifically. The zone rule judges every vehicle on the
+    # road at once, so a busy frame routinely has several boxes coloured the
+    # same "accruing" orange, and the one that actually crossed the threshold
+    # is otherwise only findable by eye against the dwell timers printed on
+    # each box. This is that one vehicle's box, cropped (with a margin, so its
+    # own on-screen label comes with it) from the exact frame the alert fired
+    # on -- the same disambiguation `suspect_image_url` gives disposal, but
+    # for "which box" instead of "which person". Blank for every other
+    # detector and for alerts predating this.
+    flagged_vehicle_image_url = models.URLField(blank=True)
+
+    # --- "what the detector showed the model" crop (improper disposal only) ---
+    # The exact crop handed to the YOLO-World zero-shot check (core/vision/
+    # disposal.confirm) for the verdict this alert's Object confidence is
+    # built from -- the disposal equivalent of flagged_vehicle_image_url
+    # above: a reviewer looking at "85% conf" has no way to tell what the
+    # model was actually shown, padded and with bystanders trimmed off, versus
+    # the full scene the evidence photo shows. Re-saved on an upgrade so it
+    # tracks whichever verdict the card is currently badged on. Blank for
+    # every other detector and for alerts predating this.
+    object_crop_image_url = models.URLField(blank=True)
+
     # --- AI checker (core/vision/ai_checker.py), spec v6 section 8 ------------
     # {"state": "pending" | "done" | "unavailable", "reply": {...the validated JSON...},
     #  "model", "seconds", "frame_files": [urls of the frames sent], "system_note",
@@ -528,6 +552,13 @@ class Citation(models.Model):
     officer = models.ForeignKey(Officer, on_delete=models.PROTECT, related_name="citations")
     barangay_of_violation = models.CharField(max_length=30, choices=Barangay.choices, default=Barangay.TETUAN)
     violator_barangay = models.CharField(max_length=50, choices=ZAMBOANGA_BARANGAYS)
+    # The number given for the violator ON THIS CITATION, stored the way
+    # normalize_ph_mobile writes it ("+639..."), blank when none was given. Kept
+    # per citation rather than on Violator on purpose: a violator's number
+    # changes (a destroyed SIM), and the history of numbers is then simply the
+    # distinct values across their citations, newest first. It also survives
+    # Violator.merge() for free, because merging only re-points the citations.
+    violator_phone = models.CharField(max_length=20, blank=True, default="")
     violations = models.ManyToManyField(ViolationType, related_name="citations")
     notes = models.TextField(blank=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="citations")
@@ -539,11 +570,102 @@ class Citation(models.Model):
     # creating a duplicate. Null for the web dashboard, which doesn't queue.
     client_uuid = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
 
+    # ── Closure ────────────────────────────────────────────────────────────
+    # A citation is OPEN until an admin records how it was settled (see
+    # core/settlement.py). Settling never deletes it: it leaves the person's
+    # Open records for their History. Reopening is allowed, and logged.
+    class SettlementStatus(models.TextChoices):
+        OPEN = "open", "Open"
+        SETTLED = "settled", "Settled"
+
+    class SettlementMethod(models.TextChoices):
+        PAID = "paid", "Paid"
+        COMMUNITY = "community", "Community service"
+        BOTH = "both", "Paid and community service"
+        WAIVED = "waived", "Waived"
+
+    settlement_status = models.CharField(
+        max_length=10, choices=SettlementStatus.choices, default=SettlementStatus.OPEN, db_index=True)
+    settlement_method = models.CharField(max_length=12, choices=SettlementMethod.choices, blank=True, default="")
+    settlement_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    settlement_or_number = models.CharField(max_length=50, blank=True, default="")
+    settlement_hours = models.DecimalField(max_digits=5, decimal_places=1, null=True, blank=True)
+    settlement_remarks = models.TextField(blank=True, default="")
+    # File NAME of the proof-of-payment image under settlement.PROOFS_ROOT (private).
+    settlement_proof = models.CharField(max_length=80, blank=True, default="")
+    settled_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="settled_citations")
+    settled_at = models.DateTimeField(null=True, blank=True)
+    # What the community service was: where, and the photo that shows it. Both
+    # may be absent on records settled before these existed; the area is
+    # optional even now, so nothing downstream may assume either has a value.
+    settlement_area_cleaned = models.CharField(max_length=200, blank=True, default="")
+    settlement_evidence = models.CharField(max_length=80, blank=True, default="")
+
+    # The number written on the PAPER ticket the officer issued. Typed by a
+    # person, never generated here. NULL = no ticket yet (many rows may be
+    # NULL); otherwise unique ignoring case (the constraint below), with inner
+    # spaces collapsed on the way in (settlement.normalize_ticket).
+    ticket_id = models.CharField(max_length=50, null=True, blank=True)
+    # Photo of that ticket and an attached report (PDF/JPG/PNG). Private files
+    # under settlement.PROOFS_ROOT, admin-only to read.
+    ticket_photo = models.CharField(max_length=80, blank=True, default="")
+    report_file = models.CharField(max_length=80, blank=True, default="")
+    report_name = models.CharField(max_length=255, blank=True, default="")
+    report_size = models.PositiveIntegerField(null=True, blank=True)
+
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(Lower("ticket_id"), name="uniq_citation_ticket_id_ci"),
+        ]
 
     def __str__(self):
         return f"Citation - {self.last_name_entered}, {self.first_name_entered} ({self.created_at:%Y-%m-%d})"
+
+
+class CitationSettlementEvent(models.Model):
+    """One line of a citation's closure history: settled, or reopened (with why).
+    `snapshot` keeps what the settlement said, so a reopened citation does not
+    lose the receipt or the amount it was once closed with."""
+
+    class Action(models.TextChoices):
+        SETTLED = "settled", "Settled"
+        REOPENED = "reopened", "Reopened"
+
+    citation = models.ForeignKey(Citation, on_delete=models.CASCADE, related_name="settlement_events")
+    action = models.CharField(max_length=10, choices=Action.choices)
+    by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    at = models.DateTimeField(auto_now_add=True)
+    reason = models.TextField(blank=True, default="")
+    snapshot = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["at", "id"]
+
+
+class ZonePreset(models.Model):
+    """The area drawn for one uploaded clip, remembered so the SAME clip uploaded again
+    comes with its area already on the canvas.
+
+    Keyed on file name + byte size, never the name alone: footage is routinely called
+    "2.mkv", and two different clips with one name must not inherit each other's area.
+    It is only ever a SUGGESTION -- the page seeds it into the ordinary editable canvas
+    and the operator still presses Start -- so a stale one costs a glance, not a wrong
+    run. Written every time a run starts with a drawn area (latest wins); `-TEST`
+    cameras stay per-run scratch exactly as before.
+    """
+    source_filename = models.CharField(max_length=255)
+    source_size = models.BigIntegerField()
+    edges = models.JSONField(default=dict)
+    edges_width = models.PositiveIntegerField()
+    edges_height = models.PositiveIntegerField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = [("source_filename", "source_size")]
+
+    def __str__(self):
+        return f"Zone for {self.source_filename} ({self.source_size} bytes)"
 
 
 class DetectionJob(models.Model):
@@ -710,6 +832,13 @@ class SystemSettings(models.Model):
     # Pixels a vehicle may drift and still count as "stationary" (resets the
     # dwell timer if exceeded, so a car merely driving through never alerts).
     parking_move_tolerance = models.PositiveSmallIntegerField(default=40)
+    # Save the one flagged vehicle's crop (the "Flagged vehicle" icon beside
+    # Object confidence) as its own evidence file. ON by default. Same
+    # reasoning as disposal_object_crop_enabled: the only real cost is one
+    # small extra JPEG write at the exact moment an alert is already being
+    # filed -- never per frame -- so this is a plain off-switch for ruling it
+    # out, not because it is expected to matter.
+    parking_flagged_vehicle_enabled = models.BooleanField(default=True)
 
     smoking_enabled = models.BooleanField(default=True)
     # Detection confidence as a 0-100 percent (watch_smoking divides by 100).
@@ -872,6 +1001,24 @@ class SystemSettings(models.Model):
     # Stage 2 sees one crop at one instant, so a bag half-occluded by a
     # passer-by deserves another look -- but every recheck costs a model pass.
     disposal_recheck_seconds = models.PositiveSmallIntegerField(default=10)
+    # OFF stops offering a rejected candidate to stage 2 ever again, once it
+    # has been checked the one time static_seconds already earned it. A
+    # candidate still ages out on its own (candidate_grace / pin_max_seconds),
+    # so this cannot leave anything stuck -- it only trades "a half-occluded
+    # bag gets a second look" for fewer model passes on recurring look-alikes.
+    disposal_recheck_enabled = models.BooleanField(default=True)
+    # Seconds between re-asking a PINNED candidate (one stage 1 can no longer
+    # see, so stage 2's periodic "is it still there?" is the only thing
+    # tracking it) whether it is still present. Exposed because this, not
+    # disposal_recheck_seconds, is what fires for as long as a confirmed bag
+    # sits through an owner-hold or the collection window.
+    disposal_presence_recheck_seconds = models.PositiveSmallIntegerField(default=15)
+    # OFF stops re-asking after the one check a pin always gets the moment it
+    # is raised (see Candidate.due_for_presence). A bag's status then simply
+    # stops updating early and rides out its pin on pin_max_seconds's own cap
+    # instead of being re-confirmed every interval -- it does not hang forever,
+    # it just stops noticing "picked up" early.
+    disposal_presence_recheck_enabled = models.BooleanField(default=True)
     # --- owner proximity (the abandoned-object rule) -----------------------
     # Radius in pixels (at the 960-wide processing frame) within which a person
     # counts as standing OVER a newly appeared object, and so as its owner.
@@ -893,6 +1040,14 @@ class SystemSettings(models.Model):
     # photo, while a wrong one costs nothing the reviewer cannot see for
     # themselves -- the crop is shown for identification, never acted on.
     disposal_suspect_confidence = models.PositiveSmallIntegerField(default=25)
+    # Save the crop handed to the zero-shot bag check (the "What the model
+    # saw" icon beside Object confidence) as its own evidence file. ON by
+    # default. The only real cost is one small extra JPEG write at the exact
+    # moment an alert is already being filed or escalated -- never per frame,
+    # never per recheck -- so this exists as a plain off-switch for an
+    # operator who wants to rule it out anyway, not because it is expected to
+    # matter.
+    disposal_object_crop_enabled = models.BooleanField(default=True)
     # --- waste-collection window -------------------------------------------
     # Barangay Tetuan only lets garbage be set out from 04:00 to 07:00, Monday
     # to Saturday (no collection on Sunday). A bag put out INSIDE this window
@@ -1062,7 +1217,7 @@ class SystemSettings(models.Model):
     # the oldest footage is not optional here and has no master switch, because
     # the alternative is not "footage is kept" but "the disk fills and
     # recording stops" -- see core/recording.sweep.
-    recording_retention_days = models.PositiveSmallIntegerField(default=7)
+    recording_retention_days = models.PositiveSmallIntegerField(default=30)
     recording_max_gb = models.PositiveSmallIntegerField(default=50)
     # Burn the date and time into the picture, as the evidence clips do, so a
     # segment copied onto a USB stick still carries its own time once the
@@ -1083,6 +1238,13 @@ class SystemSettings(models.Model):
     # a switch whose consequence is outbound and billed should be turned on
     # deliberately, never inherited by a fresh install.
     sms_alerts_enabled = models.BooleanField(default=False)
+
+    # Whether dispatchers may switch the head blur off on evidence clips
+    # (core/vision/privacy.py). OFF by default: a dispatcher always sees the
+    # blurred clip, and only an administrator can see the unblurred original.
+    # Turning this on lets dispatcher (and "both") accounts use the same
+    # Blur on/off control the administrator has -- officers never can.
+    dispatcher_blur_toggle = models.BooleanField(default=False)
 
     # Where the half-hourly digest counted up to last time (core/sms.py's
     # `send_digest`). "30 new detected violations" means alerts filed AFTER

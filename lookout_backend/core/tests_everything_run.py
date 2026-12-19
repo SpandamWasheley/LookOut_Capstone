@@ -155,13 +155,16 @@ class EverythingLifecycleTests(TestCase):
     def test_cancelling_stops_the_companion_too(self):
         """A companion left alive would go on writing alerts against a job the
         operator has just stopped."""
+        # Stop now ASKS first (stop file) and kills only after a grace period,
+        # on a thread -- see core/stop_signal.py. The companion must be among
+        # the processes that fallback kill covers.
         job = self._job()
-        killed = []
-        with mock.patch("psutil.Process") as proc:
-            proc.side_effect = lambda pid: mock.Mock(
-                terminate=lambda: killed.append(pid), children=lambda **k: [])
+        with mock.patch("core.views.stop_signal.request", return_value=True), \
+                mock.patch("core.views.threading.Thread") as thread:
             self.c.post(f"/api/detection-jobs/{job.pk}/cancel/")
-        self.assertIn(4002, killed)
+        pids = thread.call_args.kwargs["args"][0]
+        self.assertIn(4002, pids)
+        self.assertIn(4001, pids)
 
     def test_a_dead_companion_does_not_block_the_cancel(self):
         """NoSuchProcess, which is what psutil actually raises for a pid that

@@ -95,7 +95,7 @@ function validateFile(file) {
   return null;
 }
 
-export function EdgeEditorModal({ camera, onClose, onSaved }) {
+export function EdgeEditorModal({ camera, onClose, onSaved, promoVideoSrc }) {
   // frame = { src, width, height } — width/height are the SOURCE frame's real
   // pixel dimensions, never the CSS-displayed canvas size.
   const [frame, setFrame] = useState(null);
@@ -250,6 +250,29 @@ export function EdgeEditorModal({ camera, onClose, onSaved }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      // TEMPORARY (promo): when the tile is playing stand-in footage, the frame
+      // to draw on is a still taken from that clip, since the camera itself has
+      // no snapshot to give.
+      if (promoVideoSrc) {
+        const grabbed = await new Promise((resolve) => {
+          const v = document.createElement("video");
+          v.muted = true; v.preload = "auto"; v.src = promoVideoSrc;
+          v.onerror = () => resolve(null);
+          v.onloadeddata = () => { v.currentTime = Math.min(5, (v.duration || 6) / 2); };
+          v.onseeked = () => {
+            const c = document.createElement("canvas");
+            c.width = v.videoWidth; c.height = v.videoHeight;
+            c.getContext("2d").drawImage(v, 0, 0);
+            c.toBlob((b) => resolve(b ? { url: URL.createObjectURL(b), w: c.width, h: c.height } : null), "image/jpeg", 0.92);
+          };
+        });
+        if (grabbed && !cancelled) {
+          liveUrlRef.current = grabbed.url;
+          acceptFrame({ src: grabbed.url, width: grabbed.w, height: grabbed.h });
+          setLoadingLive(false);
+          return;
+        }
+      }
       try {
         const url = await getCameraSnapshotUrl(camera.dbId);
         const img = new Image();

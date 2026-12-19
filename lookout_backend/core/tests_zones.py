@@ -245,3 +245,36 @@ class DisposalEdgesMigrationTests(TestCase):
         mig.disposal_edges_into_edges(apps, None)
         self.assertEqual(stub.edges, ROAD)
         stub.save.assert_not_called()
+
+
+class MultipleDisposalAreasTests(TestCase):
+    """Disposal may have several areas, each its own "disposal"-typed entry."""
+
+    def _area(self, x):
+        return {"type": "disposal", "points": [[x, 0], [x + 5, 0], [x + 5, 5]]}
+
+    def test_disposal_polygons_reads_every_area_in_numeric_key_order(self):
+        edges = {"disposal_10": self._area(10), "road": {"type": "zone", "points": [[0, 0], [1, 0], [1, 1]]},
+                 "disposal_2": self._area(2), "disposal": self._area(1)}
+        self.assertEqual([p[0][0] for p in zones.disposal_polygons(edges)], [1, 2, 10])
+
+    def test_half_drawn_areas_are_skipped(self):
+        edges = {"disposal": self._area(1), "disposal_2": {"type": "disposal", "points": [[0, 0], [1, 1]]}}
+        self.assertEqual(len(zones.disposal_polygons(edges)), 1)
+
+    def test_several_disposal_areas_are_still_not_a_road(self):
+        edges = {"disposal": self._area(1), "disposal_2": self._area(2)}
+        self.assertFalse(zones.has_road(edges))
+        self.assertTrue(zones.has_disposal(edges))
+
+    def test_saving_a_road_keeps_every_disposal_area(self):
+        edges = {"disposal": self._area(1), "disposal_2": self._area(2)}
+        road = {"road": {"type": "zone", "points": [[0, 0], [1, 0], [1, 1]]}}
+        out = zones.with_road(edges, road)
+        self.assertEqual(set(out), {"road", "disposal", "disposal_2"})
+
+    def test_replacing_disposal_drops_areas_no_longer_drawn(self):
+        edges = {"disposal": self._area(1), "disposal_2": self._area(2)}
+        out = zones.with_disposal(edges, {"disposal": self._area(3)})
+        self.assertEqual(set(out), {"disposal"})
+

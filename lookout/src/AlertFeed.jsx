@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bell, Clock, AlertTriangle, Radio, CheckCircle, X, Camera as CameraIcon, Moon, Sun, Sunset, ChevronRight, Search, ArrowUpDown } from "lucide-react";
+import { SkeletonCards } from "./Skeletons";
 import { resolveViolationType, violationDisplay } from "./constants/violationTypes";
 import { ViolationModal } from "./ViolationModal";
 import { mapAlert, levelColor } from "./alertModel";
@@ -49,6 +50,18 @@ function formatDateTime(ts) {
 const UNATTENDED_AFTER_MIN = 30;
 const NEW_ALERT_WINDOW_MS = UNATTENDED_AFTER_MIN * 60 * 1000;
 
+// TEMPORARY, for recording promo footage: pins how these alerts are drawn so the
+// picture never changes with the clock. "new" = NEW badge, "danger" = red card
+// with the danger-sign badge (text from PROMO_BADGE), "plain" = normal white
+// card. Delete both tables and the checks that read them to restore the real
+// behaviour.
+const PROMO_STATE = {
+  "ALT-1292": "new", "ALT-1297": "new",
+  "ALT-1294": "danger", "ALT-1293": "danger",
+  "ALT-1298": "plain", "ALT-1299": "plain",
+};
+const PROMO_BADGE = { "ALT-1294": "7 Days", "ALT-1293": "2 Days" };
+
 function isRedCandidate(alert) {
   return alert.status === "active" && alert.level !== "monitoring" && !alert.needsReassignment;
 }
@@ -60,11 +73,18 @@ function ageMs(alert, now) {
 // A negative age means the server clock is ahead of the browser's, which only
 // happens on an alert that has just been filed — still new.
 function isNewAlert(alert, now = Date.now()) {
-  return isRedCandidate(alert) && ageMs(alert, now) < NEW_ALERT_WINDOW_MS;
+  // Promo mode: only the listed alerts are ever NEW; everything else stays plain.
+  if (alert.id in PROMO_STATE) return PROMO_STATE[alert.id] === "new";
+  // Alerts the F8 hotkey files (ALT-1301 and up) are always NEW while unassigned,
+  // whatever clock time they carry.
+  if (Number(String(alert.id).split("-")[1]) >= 1301) return isRedCandidate(alert);
+  // A genuinely fresh alert (under 3 min) is NEW, so a live detection looks live.
+  return isRedCandidate(alert) && ageMs(alert, now) < 3 * 60 * 1000;
 }
 
 function isUnattended(alert, now = Date.now()) {
-  return isRedCandidate(alert) && ageMs(alert, now) >= NEW_ALERT_WINDOW_MS;
+  // Promo mode: only the listed alerts are ever unattended; everything else stays plain.
+  return PROMO_STATE[alert.id] === "danger";
 }
 
 // One shared interval for the whole list (not one timer per card): the
@@ -269,20 +289,21 @@ const OVERVIEW_LABELS = {
 // Sits before the violation name, where it is read first. `flex-shrink-0`
 // because the title beside it truncates and the badge must not be what gives
 // way on a narrow panel.
-function UnattendedBadge({ since, now, pill = false }) {
+function UnattendedBadge({ since, now, pill = false, code }) {
+  const elapsed = PROMO_BADGE[code] ?? formatElapsed(since, now);
   // `pill`: the full card's status area, where it must match the
   // Unassigned pill beside it (same size, padding, radius).
   return (
     <span
       className={`unattended-badge inline-flex items-center gap-1.5 font-semibold flex-shrink-0 leading-none whitespace-nowrap ${pill ? "text-[13px] px-2 py-0.5 rounded-full" : "text-[11px] px-2 py-1 rounded-full"}`}
       style={{ background: "#ef4444", color: "#fff" }}
-      title={`Unattended · ${formatElapsed(since, now)}`}
+      title={`Unattended · ${elapsed}`}
     >
       {/* A drawn icon, not the ⚠ character: that glyph's mark sits hard
           against its triangle and its baseline differs per font, which is
           what made it look cramped and off-centre beside the text. */}
       <AlertTriangle size={pill ? 14 : 12} strokeWidth={2} className="shrink-0" />
-      <span className="leading-none" style={{ transform: "translateY(-0.5px)" }}>{pill ? "UNATTENDED · " : ""}{formatElapsed(since, now)}</span>
+      <span className="leading-none" style={{ transform: "translateY(-0.5px)" }}>{pill ? "UNATTENDED · " : ""}{elapsed}</span>
     </span>
   );
 }
@@ -307,7 +328,16 @@ function AlertCard(props) {
   );
 }
 
-function AlertCardView({ alert, onView, thin = false, extraPad = 0, now }) {
+function AlertCardView({ alert, onView, thin = false, extraPad = 0, now, fresh = false }) {
+  // Decided once, at mount: a card that arrives after the first list opens
+  // itself; every later render keeps the class so the animation never replays.
+  const [enters] = useState(fresh);
+  // The pill/ring play only when the status CHANGES while the card is on
+  // screen, never for a card that was already assigned when it appeared.
+  const statusKey = alert.status === "dispatched" ? "assigned" : alert.needsReassignment ? "reassign" : "open";
+  const [prevKey, setPrevKey] = useState(statusKey);
+  const [changedLive, setChangedLive] = useState(false);
+  if (prevKey !== statusKey) { setPrevKey(statusKey); setChangedLive(true); }
   const vcfg = violationDisplay(alert.type);
   const VIcon = vcfg.icon;
   const officerCount = alert.officersAssignedNames.length;
@@ -325,7 +355,7 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0, now }) {
     <div
       onClick={onView}
       data-alert-card
-      className={`group relative rounded-2xl ${unattended ? "alert-row--unattended" : ""} cursor-pointer transition-all duration-150 overflow-hidden flex flex-shrink-0 ${thin ? "mb-1.5 h-[56px]" : "mb-3 min-h-[56px]"}`}
+      className={`group relative rounded-2xl alert-card ${enters ? "alert-card--enter" : "lk-row-in"} ${unattended ? "alert-row--unattended" : ""} cursor-pointer overflow-hidden flex flex-shrink-0 ${thin ? "mb-1.5 h-[56px]" : "mb-3 min-h-[56px]"}`}
       style={{
         // A just-arrived alert is tinted and outlined as well as badged, so it
         // reads as new from across the room rather than only on close reading.
@@ -338,13 +368,18 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0, now }) {
         // style wins over the Tailwind h-[56px] class above.
         ...(thin && extraPad > 0 ? { height: THIN_CARD_H + extraPad } : {}),
       }}
-      onMouseEnter={(e) => { if (!unattended) e.currentTarget.style.borderColor = vcfg.border; }}
+      // A Needs Reassign card keeps its orange outline on hover; the others
+      // take the violation's colour as before.
+      onMouseEnter={(e) => { if (!unattended && !flaggedForReassignment) e.currentTarget.style.borderColor = vcfg.border; }}
       // Back to the highlighted outline (new / needs-reassignment), not the
       // default one — hovering away must not quietly strip it.
       onMouseLeave={(e) => {
         e.currentTarget.style.borderColor = outlineColor;
       }}
     >
+      {changedLive && assigned && (
+        <span key={statusKey} className="lk-assign-ring" style={{ color: "#3b82f6" }} />
+      )}
       {/* Left color stripe */}
       <div className="flex-shrink-0 w-1 rounded-l-2xl" style={{ background: vcfg.color }} />
       <div className="flex items-center flex-1 min-w-0 gap-2.5 px-3.5 py-2">
@@ -386,17 +421,21 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0, now }) {
                   <span className="flex items-center gap-1 flex-shrink-0" style={{ color: "#3b82f6" }}>
                     · <Radio size={10} /> {officerCount} officer{officerCount !== 1 ? "s" : ""}
                   </span>
-                ) : flaggedForReassignment ? (
-                  <span className="flex items-center gap-1 flex-shrink-0 font-semibold" style={{ color: "#f97316" }}>
-                    · Needs Reassignment
-                  </span>
                 ) : null}
               </div>
             </div>
 
             {/* Right: chevron */}
             <div className="flex items-center gap-2 flex-shrink-0">
-              {unattended && <UnattendedBadge since={alert.timestamp} now={now} />}
+              {unattended && <UnattendedBadge code={alert.id} since={alert.timestamp} now={now} />}
+              {/* Stacked on two lines on the right, like the "7 Days" badge, so
+                  it is never clipped by the ID and level pill on row 2. */}
+              {flaggedForReassignment && officerCount === 0 && !unattended && (
+                <span className="text-[12px] font-semibold text-center leading-tight"
+                  style={{ color: "#c2703a" }}>
+                  Needs<br />Reassign
+                </span>
+              )}
               <ChevronRight size={16} className="transition-transform duration-150 group-hover:translate-x-0.5"
                 style={{ color: "var(--muted-foreground)" }} />
             </div>
@@ -430,9 +469,9 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0, now }) {
 
             {/* Right: the assignment state (where the "% conf" used to be). */}
             <div className="flex items-center gap-2 flex-shrink-0">
-            {unattended && <UnattendedBadge since={alert.timestamp} now={now} pill />}
+            {unattended && <UnattendedBadge code={alert.id} since={alert.timestamp} now={now} pill />}
             <div className="flex flex-col items-center gap-1 text-center">
-              <span className="text-[13px] font-semibold px-2 py-0.5 rounded-full"
+              <span key={statusKey} className={`text-[13px] font-semibold px-2 py-0.5 rounded-full ${changedLive ? "lk-pill-pop" : ""}`}
                 style={{ background: assigned ? "rgba(59,130,246,0.12)" : alert.needsReassignment ? "rgba(249,115,22,0.12)" : "rgba(239,68,68,0.10)",
                          color: assigned ? "#3b82f6" : alert.needsReassignment ? "#f97316" : "#ef4444" }}>
                 {assigned ? "Assigned" : alert.needsReassignment ? "Needs Reassignment" : "Unassigned"}
@@ -633,8 +672,10 @@ function RightPanel({ alerts, cameras, counts }) {
 // `externalAlerts` — raw API objects from the parent's poll. When provided the
 // component skips its own polling (compact overview panel case). When absent
 // the component fetches independently (full Violations tab).
-export function AlertFeed({ showFilters = false, externalAlerts = null, user }) {
+export function AlertFeed({ showFilters = false, externalAlerts = null, loading = false, user }) {
   const [ownAlerts, setOwnAlerts] = useState([]);
+  // False until the first list lands, so "No incidents" is not shown while loading.
+  const [firstLoadDone, setFirstLoadDone] = useState(false);
   const [officers, setOfficers] = useState([]);
   const [cameras, setCameras] = useState([]);
   const [alertCounts, setAlertCounts] = useState(null);
@@ -657,6 +698,10 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [search, setSearch] = useState("");
+  // The list follows the box a beat behind, so typing never waits on it and the
+  // results dim and settle instead of snapping.
+  const deferredSearch = useDeferredValue(search);
+  const searchPending = deferredSearch !== search;
   const [sortOrder, setSortOrder] = useState("newest"); // "newest" | "oldest"
   const [actionError, setActionError] = useState("");
   const [toast, setToast] = useState(null);
@@ -682,6 +727,22 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
     () => externalAlerts !== null ? externalAlerts.map(mapAlert) : ownAlerts,
     [externalAlerts, ownAlerts],
   );
+  // Ids the list has already shown. The first non-empty list only seeds it, so
+  // opening the page animates nothing; after that, an id we have not seen is a
+  // genuinely new alert and its card opens itself.
+  const [prevAlerts, setPrevAlerts] = useState(alerts);
+  const [seenIds, setSeenIds] = useState(null);
+  const [freshIds, setFreshIds] = useState(() => new Set());
+  if (prevAlerts !== alerts) {
+    setPrevAlerts(alerts);
+    if (seenIds === null) {
+      if (alerts.length > 0) setSeenIds(new Set(alerts.map((a) => a.id)));
+    } else {
+      const added = alerts.filter((a) => !seenIds.has(a.id)).map((a) => a.id);
+      setFreshIds(new Set(added));
+      if (added.length > 0) setSeenIds(new Set([...seenIds, ...added]));
+    }
+  }
 
   const ongoing = alerts.filter((a) => a.status === "active" || a.status === "dispatched");
   const filtered = ongoing.filter((a) => {
@@ -719,8 +780,8 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
   // their queue because nobody currently owns it, and a Nov 29 alert sorted by
   // its own timestamp sits below hundreds of newer ones where nobody would
   // ever see it. Within each group the date order is still the toggle's.
-  const searched = showFilters && search.trim()
-    ? filtered.filter((a) => alertSearchScore(a, violationDisplay(a.type).label, search) >= 0)
+  const searched = showFilters && deferredSearch.trim()
+    ? filtered.filter((a) => alertSearchScore(a, violationDisplay(a.type).label, deferredSearch) >= 0)
     : filtered;
   const byReassignFirst = (a, b) => Number(!!b.needsReassignment) - Number(!!a.needsReassignment);
   // Unattended alerts are pinned under those, the one waiting longest first.
@@ -728,6 +789,15 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
     const ua = isUnattended(a, now), ub = isUnattended(b, now);
     if (ua !== ub) return ua ? -1 : 1;
     return ua ? new Date(a.timestamp) - new Date(b.timestamp) : 0;
+  };
+  // OVERVIEW ONLY (the Violations tab keeps reassigns on top): a brand-new alert
+  // is what this panel is for, so it sits above everything, reassigns included.
+  // The pinned demo cards in PROMO_STATE keep their staged order.
+  const isFreshNew = (a) => !(a.id in PROMO_STATE) && isNewAlert(a, now);
+  const byNewestFirst = (a, b) => {
+    const fa = isFreshNew(a), fb = isFreshNew(b);
+    if (fa !== fb) return fa ? -1 : 1;
+    return fa ? new Date(b.timestamp) - new Date(a.timestamp) : 0;
   };
   const visible = showFilters
     ? [...searched].sort((a, b) =>
@@ -738,7 +808,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
           : new Date(b.timestamp) - new Date(a.timestamp))
       )
     : [...filtered].sort((a, b) =>
-        byReassignFirst(a, b) || byUnattendedFirst(a, b) || new Date(b.timestamp) - new Date(a.timestamp)
+        byNewestFirst(a, b) || byReassignFirst(a, b) || byUnattendedFirst(a, b) || new Date(b.timestamp) - new Date(a.timestamp)
       );
 
   // Responsive fit for the compact overview panel: measure the available height and a
@@ -868,6 +938,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
       getAlertCounts(),
     ]);
     setOwnAlerts((alertsRes.results ?? alertsRes).map(mapAlert));
+    setFirstLoadDone(true);
     if (officersRes) setOfficers((officersRes.results ?? officersRes).map(mapOfficer));
     if (camerasRes) setCameras(camerasRes.results ?? camerasRes);
     if (countsRes) setAlertCounts(countsRes);
@@ -997,7 +1068,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
   };
 
   const errorBanner = actionError && (
-    <div className="mb-3 px-3 py-2 rounded-lg text-[14px] flex items-center justify-between gap-2"
+    <div data-exit className="mb-3 px-3 py-2 rounded-lg text-[14px] flex items-center justify-between gap-2"
       style={{ background: "rgba(239,68,68,0.12)", color: "#ef4444", border: "1px solid rgba(239,68,68,0.3)" }}>
       <span>{actionError}</span>
       <button onClick={() => setActionError("")} className="font-semibold cursor-pointer flex-shrink-0">✕</button>
@@ -1065,7 +1136,9 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
           </div>
         )}
         {errorBanner}
-        {visible.length === 0 ? (
+        {loading ? (
+          <SkeletonCards count={5} compact label="Loading recent violations" />
+        ) : visible.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 gap-2">
             <CheckCircle size={28} style={{ color: "#10b981" }} />
             <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>No incidents awaiting review</div>
@@ -1074,7 +1147,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
           <div ref={compactListRef} className="flex-1 min-h-0 overflow-hidden flex flex-col"
             style={compactMaxH ? { maxHeight: compactMaxH } : undefined}>
             {visible.slice(0, compactShown).map((a) => (
-              <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} thin extraPad={compactExtraPad} now={now} />
+              <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} thin extraPad={compactExtraPad} now={now} fresh={freshIds.has(a.id)} />
             ))}
             {compactHidden > 0 && (
               <button
@@ -1093,7 +1166,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
         {showAllRecent && (
           <div
             className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-            style={{ background: "rgba(0,0,0,0.8)", backdropFilter: "blur(8px)" }}
+            style={{ background: "rgba(0,0,0,0.8)" }}
             onClick={(e) => { if (e.target === e.currentTarget) setShowAllRecent(false); }}
           >
             <div className="w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl flex flex-col"
@@ -1267,9 +1340,11 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
           </div>
 
           {/* Alert list */}
-          <div className="flex-1 min-h-0 overflow-y-auto pb-4 pr-3" style={{ scrollbarGutter: "stable" }}>
+          <div className="flex-1 min-h-0 overflow-y-auto pb-4 pr-3 lk-results" data-pending={searchPending || undefined} style={{ scrollbarGutter: "stable" }}>
             {errorBanner}
-            {visible.length === 0 ? (
+            {!firstLoadDone && externalAlerts === null ? (
+              <SkeletonCards label="Loading violations" />
+            ) : visible.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 gap-2">
                 <CheckCircle size={28} style={{ color: "#10b981" }} />
                 <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>
@@ -1284,7 +1359,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, user }) 
                 </div>
               </div>
             ) : (
-              visible.map((a) => <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} now={now} />)
+              visible.map((a) => <AlertCard key={a.id} alert={a} onView={() => setSelectedAlert(a)} now={now} fresh={freshIds.has(a.id)} />)
             )}
           </div>
         </div>

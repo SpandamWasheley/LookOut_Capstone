@@ -1699,6 +1699,22 @@ function TimelineButton({ alert }) {
   );
 }
 
+// The body of the alert window (video, cards, history) is the expensive part
+// to build. Mounting it in the same frame the window starts to open makes the
+// first frames of the animation drop, which reads as the window being heavy.
+// So the shell opens first, and the body is mounted two frames later; until
+// then a quiet placeholder holds the body's space so nothing jumps.
+function DeferredBody({ children }) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let b;
+    const a = requestAnimationFrame(() => { b = requestAnimationFrame(() => setReady(true)); });
+    return () => { cancelAnimationFrame(a); cancelAnimationFrame(b); };
+  }, []);
+  if (ready) return children;
+  return <div aria-hidden="true" style={{ minHeight: "min(60vh, 520px)" }} />;
+}
+
 // ── Main modal ─────────────────────────────────────────────────────────────────
 export function ViolationModal({
   alert, assignedOfficerNames, officers = [], currentOfficerId,
@@ -1894,7 +1910,7 @@ export function ViolationModal({
     <>
       <div
         className="fixed inset-0 z-50 flex items-center justify-center p-4"
-        style={{ background: "rgba(0,0,0,0.8)", backdropFilter: "blur(8px)" }}
+        style={{ background: "rgba(0,0,0,0.8)" }}
         onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
       >
         <div
@@ -1943,6 +1959,7 @@ export function ViolationModal({
           {/* Body: ONE scrolling area. Evidence ~60% on the left, cards ~40% on the right; on a
               narrow screen the video is on top and the cards stack below it. */}
           <div className="overflow-y-auto flex-1 p-6">
+            <DeferredBody>
             <div className="grid grid-cols-1 lg:grid-cols-[60fr_40fr] gap-5 items-start">
               <div className="min-w-0">
                 <RecordingPlayer alert={alert} timeline testingTools={testingTools} canToggleBlur />
@@ -1995,6 +2012,7 @@ export function ViolationModal({
                 )}
               </div>
             </div>
+            </DeferredBody>
           </div>
 
           {/* Footer. Open alerts: Dismiss and Assign officers (plus Mark resolved once assigned).
@@ -2009,7 +2027,9 @@ export function ViolationModal({
               </button>
               <button onClick={onDispatch}
                 className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all"
-                style={{ background: "rgba(245,158,11,0.22)", color: "#f59e0b", border: "1px solid rgba(245,158,11,0.5)" }}>
+                style={alert.status === "dispatched"
+                  ? { background: "rgba(245,158,11,0.22)", color: "#f59e0b", border: "1px solid rgba(245,158,11,0.5)" }
+                  : { background: "rgba(16,185,129,0.22)", color: "#10b981", border: "1px solid rgba(16,185,129,0.45)" }}>
                 <Radio size={14} /> Assign officers
               </button>
               {alert.status === "dispatched" && canResolve && (

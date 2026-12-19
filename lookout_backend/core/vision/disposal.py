@@ -72,6 +72,14 @@ MIN_AREA_FRAC = 0.0008      # >= 0.08% of frame
 MAX_AREA_FRAC = 0.08        # <= 8% of frame
 
 MATCH_DIST = 40             # px at PROC_WIDTH to call a blob the same candidate
+# ... but never a blob further than this from where the candidate WAS BORN. A
+# dumped pile does not move, and matching on the candidate's latest box let it
+# walk: a lost blob adopted the nearest bit of shadow or fence base, the box
+# stepped across the frame 20-35 px at a time, and a pile's alert ended up
+# reported on bare ground 150 px from the rubbish (seen on footage, and counted
+# there as a second violation). Equal to COOLDOWN_DIST on purpose: beyond this
+# the one-row-per-place rule already calls it a different place.
+ANCHOR_DIST = 30
 CANDIDATE_GRACE = 2.0       # s a candidate may go unseen before it is dropped
 
 # When stage 1's morphological open/close leaves a gap in a large or irregular
@@ -149,6 +157,16 @@ ARRIVAL_SAMPLE_INTERVAL = 0.5   # s between kept reference frames
 ARRIVAL_REF_SECONDS = 10.0  # how far back the reference ring reaches
 ARRIVAL_PAD = 0.5           # ring is the box grown by 50% of its size each way
 ARRIVAL_DIFF = 25           # grey levels a pixel must move to count as changed
+# Colour as SUPPORT for the brightness test, never a replacement. The brightness
+# test only sees how much lighter or darker a pixel got, so a dark pile on dark
+# ground at night barely registers (measured: 6% of a real pile's pixels moved
+# 25 grey levels; 18% is needed) while the same pile differs clearly in COLOUR
+# (29% of its pixels moved 15 levels in some channel, against 0% of the ground
+# around it). So when brightness fails, colour gets a second look with the same
+# two conditions (enough of the box changed, and clearly more than the ring).
+# Anything brightness already proves behaves exactly as before.
+ARRIVAL_COLOUR_FALLBACK = True
+ARRIVAL_COLOUR_DIFF = 15    # levels a pixel's BGR channel must move to count as changed
 ARRIVAL_MIN_CHANGE = 0.18   # share of the object's box that must have changed
 ARRIVAL_MIN_MARGIN = 0.10   # ... and by this much more than the ground around it
 ARRIVAL_INTERVAL = 0.25     # s between looks
@@ -236,6 +254,25 @@ def arrival_change(before, now_patch, inner, diff=ARRIVAL_DIFF):
     return inner_frac, ring_frac
 
 
+def arrival_change_colour(before, now_patch, inner, diff=ARRIVAL_COLOUR_DIFF):
+    """arrival_change on colour: a pixel counts as changed when ANY channel moved
+    by more than `diff`. Same return shape: (inner_fraction, ring_fraction)."""
+    if (before is None or now_patch is None or before.shape != now_patch.shape
+            or before.ndim != 3):
+        return 0.0, 0.0
+    moved = cv2.absdiff(before, now_patch).max(axis=2) > diff
+    x, y, w, h = inner
+    inner_mask = moved[y:y + h, x:x + w]
+    if inner_mask.size == 0:
+        return 0.0, 0.0
+    inner_frac = float(inner_mask.mean())
+    ring_size = moved.size - inner_mask.size
+    if ring_size <= 0:
+        return inner_frac, 0.0
+    ring_frac = float((int(moved.sum()) - int(inner_mask.sum())) / ring_size)
+    return inner_frac, ring_frac
+
+
 # --- suspect crop ("likely dropped by") -------------------------------------
 # A bag on the pavement identifies nobody. The window either side of the
 # moment it APPEARED is the only part of the footage where whoever carried it
@@ -256,6 +293,34 @@ SUSPECT_NEAR_FACTOR = 1.5
 # --- stage 2: tunables -----------------------------------------------------
 CROP_PAD = 0.5              # pad the crop by 50% of object size; context helps
 MIN_CROP = 96               # px, minimum crop side at full resolution
+# The padding the BAG CHECK is given, which is much wider than CROP_PAD. A
+# zero-shot head reads a crop by what the whole crop looks like, and a night sack
+# cut tight to its blob (60-120 px) is a few grey pixels: measured on the footage
+# at 0.5 it scored 0% on four of five real piles, with no detection at all even
+# at a 1% floor. At 2.0 the same crops read 30-67% for every real pile while the
+# bare-ground, person-shaped and fence-base objects stayed at 0% garbage, and a
+# wider crop than that starts to reject real piles (3.0 called one "66% person").
+# Used for the check and for the evidence crop that shows what was judged; the
+# suspect (carrier) crop keeps CROP_PAD.
+STAGE2_CROP_PAD = 2.0
+# An object the bag check has NEVER seen any garbage on, at any look, can reach
+# the Monitoring watchlist and no higher. Without this, a still object that
+# someone stood over and walked away from (a seated man's sweater, a patch of
+# fence base) scored person + left + arrival = Possible with nothing garbage-like
+# in it. Not a gate: it never blocks an object, it only keeps it on the
+# watchlist until the bag check has shown real evidence -- one strong reading
+# (GARBAGE_STRONG) or the floor cleared on GARBAGE_LOOKS separate looks. A
+# single stray reading is not enough: with the wide crop a bag carried past an
+# empty fence patch read 22% once and lifted the cap on the fence.
+ZERO_GARBAGE_CAP = True
+GARBAGE_EVIDENCE_FLOOR = 0.10
+GARBAGE_STRONG = 0.30
+GARBAGE_LOOKS = 2
+# Banked bag-check evidence survives only while the box stays about the same
+# (see Candidate.reset_evidence_if_reshaped): overlap with the box it was read
+# on, and the size ratio against it.
+EVIDENCE_MIN_IOU = 0.5
+EVIDENCE_AREA_RATIO = (0.6, 1.67)
 
 # What we are looking for, and the things that also sit still and would
 # otherwise alert. Order matters only in that the first len(PROMPTS) class ids
@@ -268,16 +333,25 @@ MIN_CROP = 96               # px, minimum crop side at full resolution
 # look-alikes. What actually needed rejecting was the CONTAINER a box gets
 # confused with -- a bin or a bucket that lives there and was never dumped --
 # so those are named explicitly instead.
-PROMPTS = ["plastic bag", "garbage bag", "trash bag", "pile of trash", "sack",
-           "cardboard box", "rice sack", "styrofoam", "pile of plastic bottles",
-           "grocery bag", "shopping bag", "bundle of bags"]
-REJECT = ["person", "dog", "cat", "motorcycle", "car", "bicycle", "chair",
-          "trash can", "garbage bin", "bucket", "potted plant"]
+# Trimmed from 15 garbage words / 13 look-alikes to 7 / 10 (Dec 2026). Measured
+# on the 825 stage-2 crops recorded from the waste test footage: only "shopping
+# bag" and "cardboard box" ever won a look on a real pile (one "sack"); the other
+# twelve garbage words never did, so they only added noise to the comparison.
+# Re-scoring those same crops with this list matched or beat the old one on every
+# pile and fired on slightly fewer non-piles. "white plastic bag" is for the
+# infrared night picture, where every bag is white or grey; it won no look in
+# the test, so it costs nothing. The exact names "person" and "vehicle" (and
+# car/motorcycle/bicycle) are load-bearing: see TRUSTED_REJECTS and dumper_rejects.
+PROMPTS = ["plastic bag", "shopping bag", "garbage bag", "sack", "rubbish",
+           "cardboard box", "white plastic bag"]
+REJECT = ["person", "vehicle", "animal", "potted plant", "chair", "trash can",
+          "bucket", "motorcycle", "bicycle", "car"]
 
 # --- the trained detector outranks the prompt ------------------------------
-# Four of the eleven REJECT prompts name things the stock yolov8n already
-# detects properly, and that pass is ALREADY running every 0.5s for
-# `ignore_boxes`. So for those classes there are two opinions available: a
+# Five of the thirteen REJECT prompts name things the stock yolov8n already
+# detects properly (plus the generic "vehicle" prompt, which names the same
+# kind car/motorcycle/bicycle do), and that pass is ALREADY running every 0.5s
+# for `ignore_boxes`. So for those classes there are two opinions available: a
 # zero-shot head reading a word off a crop, and a model trained on 200k labelled
 # instances of exactly that object.
 #
@@ -292,10 +366,12 @@ REJECT = ["person", "dog", "cat", "motorcycle", "car", "bicycle", "chair",
 # get a vote. This is deliberately asymmetric: absence is claimed only from a
 # pass that actually ran (`persons=None` means "no pass", which claims nothing),
 # and it never ADDS garbage confidence -- it only declines to accept a veto that
-# a better-qualified model contradicts. `dog` and `cat` are not on the list
-# because detect_scene does not return them, so nothing here can speak to them.
+# a better-qualified model contradicts. `dog`, `cat` and `animal` are not on the
+# list because detect_scene does not return them, so nothing here can speak to
+# them.
 TRUSTED_REJECTS = {"person": "person", "car": "vehicle",
-                   "motorcycle": "vehicle", "bicycle": "vehicle"}
+                   "motorcycle": "vehicle", "bicycle": "vehicle",
+                   "vehicle": "vehicle"}
 
 
 # --- the dumper is not a look-alike ----------------------------------------
@@ -363,7 +439,7 @@ def dumper_rejects(cand):
 # "potted plant" is the same argument and is deliberately NOT included: it
 # never blocked a real detection here, and the narrower change is the one that
 # can be defended from the footage.
-FIXTURE_REJECTS = frozenset({"trash can", "garbage bin", "bucket"})
+FIXTURE_REJECTS = frozenset({"trash can", "bucket"})
 
 
 def fixture_rejects(cand):
@@ -589,6 +665,8 @@ class Candidate:
     def __init__(self, cid, box, t):
         self.id = cid
         self.box = box
+        # Where this object first appeared; see ANCHOR_DIST.
+        self.anchor = (box[0] + box[2] / 2.0, box[1] + box[3] / 2.0)
         self.first = t
         self.last = t
         self.last_check = None
@@ -614,6 +692,14 @@ class Candidate:
         self.had_owner = False
         self.owner_anchors = []
         self.last_owner_near_at = None
+        # --- presence hold (see people_near / PRESENCE_GROUP_MIN) -------------
+        # When anyone, owner or not, was last seen beside this object. Unlike
+        # the owner latch above this is re-read every frame, so a group that
+        # sits down AFTER the object appeared still holds it.
+        self.last_people_near_at = None
+        # Kept alive until this instant even if stage 1 loses the blob, because
+        # people were beside it (see HELD_KEEP_MARGIN). None when never held.
+        self.keep_until = None
         # Was person detection AVAILABLE when this candidate was born? The
         # owner requirement can only be applied to a candidate whose owner
         # could have been seen; with the mover pass switched off or broken,
@@ -633,10 +719,21 @@ class Candidate:
         self.arrival_ring = 0.0
         self.arrival_passes = 0
         self.arrival_checked_at = None
+        # Colour reference + what the colour test last said (see ARRIVAL_COLOUR_FALLBACK).
+        self.ref_patch_col = None
+        self.arrival_inner_col = 0.0
+        self.arrival_ring_col = 0.0
+        self.arrival_by_colour = False
         # How many times stage 2 has looked at this object and NOT said "that
         # is a dog". Two or more means it was still there when the detector
         # came back for another look, which is the `persisted` cue.
         self.confirm_count = 0
+        # Best garbage reading the bag check has ever given this object (0-1).
+        self.peak_garbage = 0.0
+        # Looks at which the bag check read garbage at or above the evidence floor.
+        self.garbage_looks = 0
+        # The box that evidence was banked on; see reset_evidence_if_reshaped.
+        self.evidence_box = None
         # --- suspect crop ----------------------------------------------------
         # The fast-model foreground blob that overlapped this object as it
         # arrived — whoever or whatever carried it. Fallback for when person
@@ -656,6 +753,8 @@ class Candidate:
         # exists. See PIN_MAX_SECONDS.
         self.pinned_since = None
         self.pin_misses = 0
+        # Pinned before it was ever judged; see PIN_UNJUDGED_MIN_STILL.
+        self.pin_unjudged = False
         self.last_presence_check = None
         # --- the Alert row this candidate is reporting on --------------------
         # Written by the command, never read here -- an opaque primary key and
@@ -715,6 +814,45 @@ class Candidate:
                 self.monitoring_since = now
         else:
             self.monitoring_since = None
+
+    def reset_evidence_if_reshaped(self):
+        """Forget banked bag-check evidence once the box is no longer the one it was read on.
+
+        `peak_garbage` / `garbage_looks` are the evidence ZERO_GARBAGE_CAP trusts,
+        and they belong to a BOX, not to an id. Stage 1 keeps one id while the blob
+        it follows shrinks or grows (a large blob over a pile later narrowing to a
+        small patch beside it), and without this the small patch inherited the
+        big blob's "shopping bag 81%" and was filed on behaviour cues alone with
+        a 0% read of its own (run 713, ALT-1184). Called before each look; the
+        reference box is the one the evidence was first banked on, so slow drift
+        cannot walk away from the test. Returns True when it reset.
+        """
+        box = tuple(self.box)
+        if self.evidence_box is None:
+            self.evidence_box = box
+            return False
+        ox, oy, ow, oh = self.evidence_box
+        x, y, w, h = box
+        iou = _iou((ox, oy, ox + ow, oy + oh), (x, y, x + w, y + h))
+        area_old, area_new = max(ow * oh, 1e-6), max(w * h, 1e-6)
+        ratio = area_new / area_old
+        if iou >= EVIDENCE_MIN_IOU and EVIDENCE_AREA_RATIO[0] <= ratio <= EVIDENCE_AREA_RATIO[1]:
+            return False
+        self.peak_garbage = 0.0
+        self.garbage_looks = 0
+        self.evidence_box = box
+        return True
+
+    def has_garbage_evidence(self, score=0.0):
+        """Has the bag check shown real evidence of garbage on this object?
+
+        Strong once, or modest on repeated looks; see ZERO_GARBAGE_CAP. `score`
+        is the candidate's own stored verdict score, so a verdict recorded
+        without going through the check still counts.
+        """
+        peak = max(self.peak_garbage, float(score or 0.0))
+        return peak >= GARBAGE_STRONG or (
+            peak >= GARBAGE_EVIDENCE_FLOOR and self.garbage_looks >= GARBAGE_LOOKS)
 
     @property
     def pinned(self):
@@ -846,6 +984,81 @@ class Candidate:
 MONITORING_DWELL_SECONDS = 8.0
 
 
+# --- presence hold ----------------------------------------------------------
+# While people are still beside an object, nothing is filed about it. This is
+# what stops a group drinking on a kerb being reported as the rubbish at their
+# feet: the object cue is no longer a gate, so the thing that has to hold the
+# alert back is the people themselves, not the bag check.
+#
+# ANYONE beside it -- one person or a group -- holds it for as long as they
+# stay. A lone smoker standing still for a few minutes is the same case as a
+# drinking group: the "object" is usually part of them. An earlier version let
+# one person hold only up to the owner max-hold, and on the smoking footage that
+# filed the smoker as rubbish the moment the 60 s ran out. The hold ends
+# `owner_away_seconds` after the last person left, and what is still there is
+# judged then -- rubbish is about what is LEFT, so nothing is lost by waiting.
+#
+# A held object must survive the hold. Seen on footage: two people set sacks
+# down and stood over them; the background models absorbed the sacks while the
+# hold waited, the candidate was dropped two seconds later as "unseen", and
+# when the pair walked off there was nothing left to judge. So a held
+# candidate is kept until `owner_away_seconds` after the last person near it,
+# plus this margin for the check to run. If stage 1 has lost it by then and
+# its spot looks like bare ground again (the arrival test no longer holds) it
+# is dropped rather than scored -- it was the person themselves, standing
+# still, now gone. A spot that still differs from before is a pile and is kept.
+HELD_KEEP_MARGIN = 3.0
+# Detections flicker, so a person missed for a while must not release the
+# hold. People seen inside this window count as still there. Measured on the
+# night drinking footage: a seated, pole-occluded group went undetected for
+# 5.5 s at a stretch, and the object at their feet was judged in exactly that
+# gap when this was 3 s. 10 s covers the longest gap seen with margin; the
+# cost is that a real dumper's rubbish is judged up to this much later.
+PRESENCE_GRACE_SECONDS = 10.0
+
+
+def people_near(box, person_boxes, margin):
+    """How many people are within `margin` px of `box`.
+
+    Edge to edge, not centre to centre: a person sitting or crouching beside an
+    object has a tall box whose centre can be far from something on the ground
+    at their feet, though the two are touching. A box that overlaps one has a
+    gap of 0. Everything is (x, y, w, h) in the SAME coordinates.
+    """
+    bx, by, bw, bh = box
+    n = 0
+    for px, py, pw, ph in person_boxes or []:
+        gap_x = max(px - (bx + bw), bx - (px + pw), 0.0)
+        gap_y = max(py - (by + bh), by - (py + ph), 0.0)
+        if float(np.hypot(gap_x, gap_y)) <= margin:
+            n += 1
+    return n
+
+
+# --- a look at a person is not a look at the object --------------------------
+# The lighter alternative to the presence hold. The hold blocks judging for as
+# long as anybody stays NEAR an object; this blocks only the one look where a
+# person's own box COVERS it, because a crop that is mostly a person is a
+# question about the person, not about the object. The next scheduled look
+# (recheck_seconds) is the object's again as soon as they step off it. No timer,
+# no zone-wide block. Off unless watch_disposal is given --skip-covered.
+COVER_MIN_FRACTION = 0.5
+
+
+def covered_by_person(box, person_boxes, min_fraction=COVER_MIN_FRACTION):
+    """Is at least `min_fraction` of `box` (x, y, w, h) inside one person's box?"""
+    bx, by, bw, bh = box
+    area = bw * bh
+    if area <= 0:
+        return False
+    for px, py, pw, ph in person_boxes or []:
+        iw = max(0.0, min(bx + bw, px + pw) - max(bx, px))
+        ih = max(0.0, min(by + bh, py + ph) - max(by, py))
+        if iw * ih / area >= min_fraction:
+            return True
+    return False
+
+
 def behaviour_only(cand, confirmed, cues):
     """Is this the weak-object, full-behaviour case?
 
@@ -967,6 +1180,15 @@ PRESENCE_RECHECK_SECONDS = 15.0     # how often a pinned candidate is re-asked
 # wrong instant, and the cost of being wrong is asymmetric: a premature release
 # restarts the whole still-timer, while one extra 15s hold costs one pass.
 PIN_MISS_LIMIT = 2
+# A candidate that was never judged is pinned too, once it had been seen still
+# for this long. The pin used to cover only objects stage 2 had already called
+# garbage, so a small dark pile at night -- which the background model absorbs
+# within seconds -- was forgotten at the moment it became old enough to judge,
+# and one of two real piles in the footage was never looked at. Pinned this way
+# it is asked "is something garbage-like still there?" like any other pin, and
+# released after PIN_MISS_LIMIT looks that read zero garbage (see Candidate
+# .pin_unjudged), so a headlight patch or a shadow does not stay pinned.
+PIN_UNJUDGED_MIN_STILL = 2.0
 
 
 # --- waste-collection window ------------------------------------------------
@@ -1073,28 +1295,54 @@ class Area:
     Points are normalised 0-1, so one drawn area survives every resolution this
     pipeline uses — stage 1 at PROC_WIDTH, evidence at full res, the live view
     at 960.
+
+    May hold SEVERAL polygons (`Area.union`) — a street has two pavements and
+    rubbish is left on both, while the carriageway between them is exactly the
+    ground a single enclosing polygon would wrongly add. A blob counts when its
+    ground point is inside ANY of them. `points_norm` stays the first polygon
+    for callers that only ever knew one; `polygons` is all of them.
     """
 
     def __init__(self, points_norm):
-        if len(points_norm) < 3:
-            raise ValueError("A disposal area needs at least 3 points.")
-        self.points_norm = [(float(x), float(y)) for x, y in points_norm]
-        self._poly = None
+        self.polygons = [self._checked(points_norm)]
+        self._polys = None
         self._shape = None
 
-    def _polygon(self, frame_shape):
+    @classmethod
+    def union(cls, polygons):
+        """One Area watching every polygon in `polygons` (each normalised 0-1)."""
+        polygons = list(polygons)
+        if not polygons:
+            raise ValueError("A disposal area needs at least one polygon.")
+        area = cls(polygons[0])
+        area.polygons += [cls._checked(p) for p in polygons[1:]]
+        return area
+
+    @staticmethod
+    def _checked(points_norm):
+        if len(points_norm) < 3:
+            raise ValueError("A disposal area needs at least 3 points.")
+        return [(float(x), float(y)) for x, y in points_norm]
+
+    @property
+    def points_norm(self):
+        return self.polygons[0]
+
+    def _polygons(self, frame_shape):
         height, width = frame_shape[:2]
         if self._shape != (height, width):
-            self._poly = np.array([[x * width, y * height] for x, y in self.points_norm],
-                                  dtype=np.float32)
+            self._polys = [np.array([[x * width, y * height] for x, y in poly],
+                                    dtype=np.float32)
+                           for poly in self.polygons]
             self._shape = (height, width)
-        return self._poly
+        return self._polys
 
     def contains_box(self, box, frame_shape):
-        """Is this blob's ground point inside the area?"""
+        """Is this blob's ground point inside any of the areas?"""
         x, y, w, h = box
         point = (float(x + w / 2.0), float(y + h))
-        return cv2.pointPolygonTest(self._polygon(frame_shape), point, False) >= 0
+        return any(cv2.pointPolygonTest(poly, point, False) >= 0
+                   for poly in self._polygons(frame_shape))
 
 
 class StaticObjectDetector:
@@ -1161,6 +1409,9 @@ class StaticObjectDetector:
         # of them -- about 10 MB, which is why the window is only a little
         # longer than the lookback it has to cover rather than generous.
         self._refs = []
+        self._refs_col = []     # same timestamps as _refs, in colour
+        self._cur_blur = None   # this frame's blurred colour picture
+        self._ref_time = None   # timestamp of the reference frame _reference_patch last chose
         self._person_seen = []
 
     def update(self, frame, now=None, ignore_boxes=None, person_boxes=None):
@@ -1192,6 +1443,7 @@ class StaticObjectDetector:
             small = frame.copy()
         blur = cv2.GaussianBlur(small, (5, 5), 0)
         grey = cv2.cvtColor(blur, cv2.COLOR_BGR2GRAY)
+        self._cur_blur = blur
 
         # Kept BEFORE the warming return, for the same reason the suspect
         # lookback is: an object dumped in the first second after warmup still
@@ -1200,8 +1452,10 @@ class StaticObjectDetector:
         # detector ever gets -- warmup is by definition the empty scene.
         if not self._refs or now - self._refs[-1][0] >= ARRIVAL_SAMPLE_INTERVAL:
             self._refs.append((now, grey))
+            self._refs_col.append((now, blur))
             cutoff = now - self.arrival_ref_seconds
             self._refs = [ref for ref in self._refs if ref[0] >= cutoff]
+            self._refs_col = [ref for ref in self._refs_col if ref[0] >= cutoff]
 
         # While warming, BOTH models learn fast -- the point is to converge on
         # the empty scene quickly. The slow/fast split only starts afterwards,
@@ -1269,7 +1523,7 @@ class StaticObjectDetector:
         # HIDDEN behind one from a candidate that has actually been taken away.
         born = self._match(blobs, now, scaled)
         self._owners_and_suspects(born, now, frame, person_boxes)
-        self._look_for_arrival(grey, now)
+        self._look_for_arrival(grey, now, blur)
         return self.candidates
 
     # ---- owner proximity + suspect window ----------------------------------
@@ -1294,6 +1548,7 @@ class StaticObjectDetector:
             cand.owner_known = person_boxes is not None
             cand.claim_owners(recent, now, self.owner_radius)
             cand.ref_region, cand.ref_patch, cand.ref_inner =                 self._reference_patch(cand.box, now)
+            cand.ref_patch_col = self._reference_patch_col(cand.ref_region)
             cand.carrier_box = self._carrier_box(cand.box)
             if self.lookback is not None:
                 # The pre-window is already gone by the time anything is known
@@ -1323,10 +1578,12 @@ class StaticObjectDetector:
             return None, None, None
         target = now - self.arrival_lookback
         chosen = None
+        chosen_t = None
         for t, grey in self._refs:
             if t > target:
                 break
             chosen = grey          # the latest frame at or before the target
+            chosen_t = t
         if chosen is None:
             # Nothing that old yet: the run has only just started. The oldest
             # frame there IS still a frame from before this object arrived,
@@ -1334,6 +1591,8 @@ class StaticObjectDetector:
             # closer one. Using it is what keeps the seconds right after
             # warmup from being a blind spot.
             chosen = self._refs[0][1]
+            chosen_t = self._refs[0][0]
+        self._ref_time = chosen_t
         region = _region(box, chosen.shape, self.arrival_pad)
         if region is None:
             return None, None, None
@@ -1345,7 +1604,17 @@ class StaticObjectDetector:
                  max(1, min(int(round(h)), rh - iy)))
         return region, chosen[ry:ry + rh, rx:rx + rw].copy(), inner
 
-    def _look_for_arrival(self, grey, now):
+    def _reference_patch_col(self, region):
+        """The colour twin of the reference patch _reference_patch just chose."""
+        if region is None or self._ref_time is None:
+            return None
+        rx, ry, rw, rh = region
+        for t, col in self._refs_col:
+            if t == self._ref_time:
+                return col[ry:ry + rh, rx:rx + rw].copy()
+        return None
+
+    def _look_for_arrival(self, grey, now, blur=None):
         """Re-ask every unproven candidate whether its spot still looks changed.
 
         Throttled to `arrival_interval`, and the pass counter is CONSECUTIVE --
@@ -1372,7 +1641,18 @@ class StaticObjectDetector:
             rx, ry, rw, rh = cand.ref_region
             cand.arrival_inner, cand.arrival_ring = arrival_change(
                 cand.ref_patch, grey[ry:ry + rh, rx:rx + rw], cand.ref_inner)
-            if cand.arrival_verdict():
+            passed = cand.arrival_verdict()
+            cand.arrival_by_colour = False
+            if (not passed and ARRIVAL_COLOUR_FALLBACK and cand.ref_patch_col is not None
+                    and blur is not None):
+                # Brightness could not prove it: give colour a second look.
+                cand.arrival_inner_col, cand.arrival_ring_col = arrival_change_colour(
+                    cand.ref_patch_col, blur[ry:ry + rh, rx:rx + rw], cand.ref_inner)
+                if (cand.arrival_inner_col >= ARRIVAL_MIN_CHANGE
+                        and cand.arrival_inner_col - cand.arrival_ring_col >= ARRIVAL_MIN_MARGIN):
+                    passed = True
+                    cand.arrival_by_colour = True
+            if passed:
                 cand.arrival_passes += 1
             else:
                 cand.arrival_passes = 0
@@ -1457,6 +1737,8 @@ class StaticObjectDetector:
             for cand in self.candidates:
                 if cand.id in claimed:
                     continue
+                if float(np.hypot(cx - cand.anchor[0], cy - cand.anchor[1])) > ANCHOR_DIST:
+                    continue
                 dist = float(np.hypot(cx - cand.center[0], cy - cand.center[1]))
                 if dist < best_d:
                     best, best_d = cand, dist
@@ -1510,7 +1792,15 @@ class StaticObjectDetector:
             if now - cand.last <= self.candidate_grace:
                 kept.append(cand)
                 continue
-            if cand.pinned_since is None and cand.engaged:
+            # Held by people: not judged yet, so it must not be forgotten
+            # either. See HELD_KEEP_MARGIN.
+            if cand.keep_until is not None and now <= cand.keep_until:
+                kept.append(cand)
+                continue
+            if cand.pinned_since is None and (cand.engaged or (
+                    not cand.rejected and cand.last_check is None
+                    and cand.last - cand.first >= PIN_UNJUDGED_MIN_STILL)):
+                cand.pin_unjudged = not cand.engaged
                 cand.pinned_since = now
             # A window-held candidate outlives the usual cap: it has to still
             # be here when the collection window closes. See hold_until.
@@ -1887,9 +2177,15 @@ def prompt_fingerprint(weights=DEFAULT_WORLD_MODEL):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
-def prompt_cache_path(weights=DEFAULT_WORLD_MODEL, cache_dir=None):
+def prompt_cache_path(weights=DEFAULT_WORLD_MODEL, cache_dir=None, suffix=".pt"):
     base = Path(cache_dir) if cache_dir is not None else PROMPT_CACHE_DIR
-    return base / f"disposal-world-{prompt_fingerprint(weights)}.pt"
+    return base / f"disposal-world-{prompt_fingerprint(weights)}{suffix}"
+
+
+def engine_cache_path(weights=DEFAULT_WORLD_MODEL, cache_dir=None):
+    """Where the exported TensorRT engine lives -- same fingerprint as the
+    prompt cache, so a PROMPTS/REJECT edit invalidates both together."""
+    return prompt_cache_path(weights, cache_dir, suffix=".engine")
 
 
 def _bake_prompt_cache(model, path, log=None):
@@ -1926,12 +2222,87 @@ def _bake_prompt_cache(model, path, log=None):
         return False
 
 
-def load_world_model(weights=DEFAULT_WORLD_MODEL, *, cache_dir=None, log=None):
+_gpu_cache = None
+
+
+def _gpu_available():
+    """Cached, lazy CUDA check -- see recognition._gpu_available. Imports torch
+    only when actually called, so stage-1 tests stay torch-free."""
+    global _gpu_cache
+    if _gpu_cache is None:
+        try:
+            import torch
+            _gpu_cache = torch.cuda.is_available()
+        except Exception:                                        # noqa: BLE001
+            _gpu_cache = False
+    return _gpu_cache
+
+
+def export_world_engine(weights=DEFAULT_WORLD_MODEL, *, cache_dir=None, log=None,
+                        imgsz=640):
+    """Build the TensorRT engine for the prompted stage-2 model and place it at
+    engine_cache_path(weights, cache_dir).
+
+    Not auto-built on the hot path, deliberately -- the same choice
+    core/views.py already makes for the merged model's own TensorRT toggle.
+    An export can take minutes on first run, which is the wrong thing to
+    block a detector's startup on, and a build is a one-time, per-machine
+    step (a `.engine` is tied to this GPU/driver/TensorRT version, unlike the
+    portable `.pt` prompt cache) -- so it is a deliberate command
+    (`manage.py export_disposal_engine`), run once, not a fallback.
+
+    Starts from load_world_model()'s own baked model (classes set, CLIP
+    dropped) rather than raw weights, so the exported engine is exactly what
+    the cached `.pt` already verified predicts correctly -- one baking step,
+    not two independent ones that could drift apart.
+    """
+    model = load_world_model(weights, cache_dir=cache_dir, log=log)
+    half = _gpu_available()
+    if log:
+        log(f"exporting TensorRT engine (half={half}, imgsz={imgsz}) -- this can take a few minutes...")
+    exported = model.export(format="engine", half=half, device=0, imgsz=imgsz)
+    target = engine_cache_path(weights, cache_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(exported, target)
+    if log:
+        log(f"engine written to {target.name}")
+    return target
+
+
+def load_world_model(weights=DEFAULT_WORLD_MODEL, *, cache_dir=None, log=None,
+                     engine=False):
     """Load YOLO-World prompted with PROMPTS + REJECT, via the prompt cache.
+
+    `engine=True` loads the pre-built TensorRT engine instead (see
+    export_world_engine / engine_cache_path) -- faster, but it must already
+    exist: there is no silent fallback to the `.pt` cache, because a
+    TensorRT run silently landing back on PyTorch is a performance
+    regression nobody would notice happened, exactly the failure mode the
+    merged model's own `use_engine` toggle avoids with its own loud 400.
 
     Imported lazily so this module costs only cv2/numpy at import time, which
     is what keeps the stage-1 tests runnable without torch.
     """
+    if engine:
+        engine_path = engine_cache_path(weights, cache_dir)
+        if not engine_path.exists():
+            raise FileNotFoundError(
+                f"TensorRT engine not found at {engine_path}. Export it first "
+                f"by running: python manage.py export_disposal_engine"
+                + (f" --model {weights}" if weights != DEFAULT_WORLD_MODEL else ""))
+        if log:
+            log(f"TensorRT engine read from {engine_path.name}")
+        from ultralytics import YOLO
+        # Plain YOLO, not YOLOWorld: an exported engine has no text model and
+        # no set_classes left to call -- it is just a fixed-head detector at
+        # this point, and YOLOWorld's __init__ assumes the live architecture
+        # that export already baked away (it errors trying to set attributes
+        # on the AutoBackend wrapper .engine loads into). confirm() never
+        # calls set_classes on what this returns, so the plain class is all
+        # that is needed; result.names (set from PROMPTS + REJECT at export
+        # time) still comes through correctly.
+        return YOLO(str(engine_path))
+
     from ultralytics import YOLOWorld
 
     cached = prompt_cache_path(weights, cache_dir)
@@ -1966,8 +2337,30 @@ def load_world_model(weights=DEFAULT_WORLD_MODEL, *, cache_dir=None, log=None):
     return model
 
 
+# How much of a garbage detection must lie on the candidate's own box for it to
+# count. The crop is padded by CROP_PAD for context, so it routinely contains
+# things that are NOT the candidate. Seen on footage: a headlight wash left a
+# wide "object" on a fence, a bag was dumped on the ground just below it, the
+# padded fence crop reached down to the bag, and the fence box was confirmed as
+# "shopping bag" -- the right alert, painted on the wrong thing, and pure luck
+# that the bag's own box was not the one asked. Measured as intersection over
+# the SMALLER of the two boxes, so a bag that fills part of a large candidate
+# still counts, and so does a large detection around a small candidate.
+TARGET_MIN_OVERLAP = 0.3
+
+
+def on_target(det_box, target, min_overlap=TARGET_MIN_OVERLAP):
+    """Does a detection (x1, y1, x2, y2) sit on the target box, both in crop px?"""
+    ax1, ay1, ax2, ay2 = det_box
+    bx1, by1, bx2, by2 = target
+    iw = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+    ih = max(0.0, min(ay2, by2) - max(ay1, by1))
+    smaller = min((ax2 - ax1) * (ay2 - ay1), (bx2 - bx1) * (by2 - by1))
+    return smaller > 0 and (iw * ih) / smaller >= min_overlap
+
+
 def confirm(model, crop, garbage_ids=None, conf=CONFIRM_CONF, imgsz=640,
-            absent=frozenset()):
+            absent=frozenset(), target=None):
     """Stage 2. Garbage must clear the floor AND beat every reject class.
 
     Returns (is_garbage, (garbage_label, score), (reject_label, score)).
@@ -1998,15 +2391,22 @@ def confirm(model, crop, garbage_ids=None, conf=CONFIRM_CONF, imgsz=640,
     if garbage_ids is None:
         garbage_ids = garbage_class_ids()
 
-    # Detect low, decide high — see WEAK_PREDICT_CONF.
+    # Detect low, decide high — see WEAK_PREDICT_CONF. half=True only on a
+    # CUDA GPU (ultralytics rejects half on CPU, same as recognition.POSE_HALF).
     result = model.predict(crop, conf=min(conf, WEAK_PREDICT_CONF),
-                           imgsz=imgsz, verbose=False)[0]
+                           imgsz=imgsz, half=_gpu_available(), verbose=False)[0]
     garbage_dets, best_r = [], ("", 0.0)
     boxes = result.boxes.xyxy.tolist()
     for cls, score, box in zip(result.boxes.cls.tolist(),
                                result.boxes.conf.tolist(), boxes):
         name = result.names[int(cls)]
         if int(cls) in garbage_ids:
+            # Garbage found somewhere ELSE in the padded crop is not evidence
+            # about this candidate; see TARGET_MIN_OVERLAP. Reject classes are
+            # not filtered: a dog beside the candidate is still a reason to
+            # doubt it, and filtering them would only make confirming easier.
+            if target is not None and not on_target(box, target):
+                continue
             garbage_dets.append((name, float(score), tuple(box)))
         elif name in absent:
             # The trained detector says this class is not here; see
@@ -2083,6 +2483,24 @@ class SpatialCooldown:
         if place is None or place["alert_pk"] is None:
             return None
         return place["alert_pk"], place["level"]
+
+    def rise(self, center, now, level, order):
+        """Dry-run stand-in for "restate the row at a higher level".
+
+        A real run has a row to adopt, so a later, stronger verdict at the same
+        place raises that row (and a lower one never lowers it). A dry run has
+        no row, so without this every later verdict at a reported place was
+        swallowed as "already reported" and a Monitoring that became Possible
+        looked like it never had. Returns the previous level when `level`
+        outranks it, else None. `order` maps level name -> rank.
+        """
+        place = self._at(center, now)
+        if place is None:
+            return None
+        if order.get(level, 0) > order.get(place["level"], 0):
+            before, place["level"], place["at"] = place["level"], level, now
+            return before
+        return None
 
     def remember(self, center, now, alert_pk=None, level=""):
         """Open this place, or hold an already-open one open.

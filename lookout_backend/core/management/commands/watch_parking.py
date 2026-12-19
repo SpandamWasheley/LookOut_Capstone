@@ -35,6 +35,9 @@ DEFAULT_ZONE_PATH = settings.BASE_DIR / "core" / "vision" / "zones" / "obstructi
 
 PARKING_CAMERA_CODE = "CAM-SMOKE-01"
 SETTINGS_REFRESH_SECONDS = 5  # re-poll SystemSettings this often, not every frame
+# Live view only: a track with nothing banked is shown from its 3rd consecutive
+# frame on. See _publish_subjects -- it touches no alert.
+MIN_FRAMES_SHOWN = 3
 # How often the per-vehicle ledger is checkpointed to disk. Short enough that a
 # run stopped by hand still yields an evaluation, long enough to be invisible.
 LEDGER_EVERY_SECONDS = 30
@@ -204,7 +207,7 @@ class Command(BaseCommand):
         # here self-heals a fresh DB the same way watch_curfew does.
         self.parking_type, _ = ViolationType.objects.get_or_create(
             code="parking",
-            defaults={"label": "Illegal Parking", "color": "#ef4444", "icon": "car"},
+            defaults={"label": "Parking Obstruction", "color": "#f97316", "icon": "car"},
         )
         self.camera, _ = Camera.objects.get_or_create(
             code=options["camera"],
@@ -614,6 +617,7 @@ class Command(BaseCommand):
         # made in the dashboard's Parking config take effect live, without a
         # restart. CLI flags, if given, still win over the stored values.
         cfg = SystemSettings.load()
+        self.cfg = cfg
         cfg_loaded_at = time.time()
         ledger_at = cfg_loaded_at
         # Rolling buffer of annotated frames — on an alert it's written out as
@@ -661,6 +665,7 @@ class Command(BaseCommand):
                 wall_now = time.time()
                 if wall_now - cfg_loaded_at >= SETTINGS_REFRESH_SECONDS:
                     cfg = SystemSettings.load()
+                    self.cfg = cfg
                     cfg_loaded_at = wall_now
 
                 # Checkpoint the vehicle ledger while the run is alive.
@@ -933,41 +938,55 @@ class Command(BaseCommand):
         publishing "warning" here showed the word "warning" on screen with no
         colour at all.
 
-        The status follows PROGRESS toward the threshold, not mere presence:
+        The status waits for the dwell threshold itself:
 
-            alerted .................... Likely      (the threshold was reached)
-            >= SCORE_WARNING of the way  Possible    (well on its way)
-            anything else ............. Monitoring   (seen; little or nothing banked)
+            alerted ..... Possible    (the threshold was reached; "Likely" if enabled)
+            anything else Monitoring  (seen; the timer shows how far along it is)
 
-        Keyed to the score rather than to "is it in the zone" because the
-        latter put a vehicle on Possible the instant it entered, with zero
-        seconds banked — so the badge jumped past Monitoring entirely and said
-        "Possible" about a car that had just driven in. Every other detector
-        earns Possible by accumulating; this now does too, against the same
-        0.55 bar the scoring model uses, so the word means the same thing on
-        every card in the system.
-
-        `score` is the share of the way to the threshold, which is the thing an
-        operator is actually waiting on.
+        Possible is NOT earned part-way, so a yellow box on screen always means
+        an alert has been filed (or is being filed this frame). The seconds
+        banked out of the threshold go out as the box's `detail`, so the Panel
+        view shows "24/60s". `score` (the percentage) is the share of the way
+        to the threshold, which is the thing an operator is waiting on.
         """
         if self.debug_pub is None:
             return
+        # Display only: a track has to survive MIN_FRAMES_SHOWN consecutive
+        # frames before the live view gets it. A fast motorcycle moves about
+        # its own width between processed frames, so box-overlap tracking
+        # gives it a new id nearly every frame -- half of all tracks on a busy
+        # clip lived exactly one frame, and each left a box on screen, drawn
+        # as a staircase behind the real vehicle. Those one-frame tracks can
+        # never bank 60s, so hiding them changes no alert; anything with
+        # seconds banked is always shown.
+        prev = getattr(self, "_frames_seen", {})
+        seen = {}
         for state in self.zone.states.values():
             if state.box is None or state.last_seen != now_ts:
                 continue
+            seen[("s", state.display_id)] = prev.get(("s", state.display_id), 0) + 1
             # Only what is actually being judged. `score > 0` keeps a vehicle
             # on screen through a frame where its box slips over the line, so
             # it does not flicker in and out of the list while its banked
             # seconds are still being held.
             if not state.inside and state.score <= 0:
                 continue
-            share = state.score / max(self.zone.alert_score, 1e-6)
+            if (state.score <= 0 and not state.alerted
+                    and seen[("s", state.display_id)] < MIN_FRAMES_SHOWN):
+                continue
+            # Possible (yellow) appears ONLY once the dwell threshold itself is
+            # reached -- the moment the alert is filed. It used to turn yellow
+            # at SCORE_WARNING (55%) of the way, which on a 60 s threshold put
+            # "Possible" on a vehicle that had been there 33 s and showed a
+            # warning the saved alert would never match. Before the threshold a
+            # vehicle is Monitoring, and its timer (the `detail` below) says how
+            # far along it is. Display only: it changes no score, timer or alert.
             if state.alerted:
                 status = scoring.label_of(scoring.clamp_level(scoring.VIOLATION))      # "Likely", or "Possible" while LIKELY_ENABLED is off
-            elif state.inside and share >= scoring.SCORE_WARNING:
-                status = scoring.label_of(scoring.WARNING)        # "Possible"
             else:
                 status = scoring.label_of(scoring.MONITORING)     # "Monitoring"
+            # The seconds timer for the Panel view's box label: "24/60s".
+            timer = f"{state.score:.0f}/{self.zone.alert_score:.0f}s"
             pct = min(100, round(state.score / max(self.zone.alert_score, 1e-6) * 100))
             # [{"name", "points"}], the shape debug_view.indicator_list produces
             # and ProcessingView's testing view reads as `${i.name} ${i.points}`.
@@ -993,7 +1012,7 @@ class Command(BaseCommand):
                 key=("parking", state.display_id), violation="parking",
                 ident=state.display_id, box=state.box, status=status, score_pct=pct,
                 indicators=indicators, multipliers={}, momentum=round(state.score, 1),
-                kind="vehicle",
+                kind="vehicle", detail=timer,
                 # The short line for the box itself: what was detected, which
                 # one it is, how much of it is in, and the timer. The same
                 # phrase the evidence clip burns in, so the live view and the
@@ -1022,6 +1041,9 @@ class Command(BaseCommand):
         for tid, box, label, conf in dets:
             if tid is None or tid in watched:
                 continue
+            seen[("d", tid)] = prev.get(("d", tid), 0) + 1
+            if seen[("d", tid)] < MIN_FRAMES_SHOWN:
+                continue
             # The actual share, not a flat zero. "outside the zone 0" answered
             # the question nobody was asking: what an operator needs to know is
             # HOW FAR outside — 48% reads as "nudge the polygon", 5% reads as
@@ -1045,6 +1067,9 @@ class Command(BaseCommand):
                 tag=f"{label or 'vehicle'} #{tid} · {share:.0f}% in · needs "
                     f"{self.zone.enter_fraction * 100:.0f}%",
             )
+        # Only ids present this frame are kept, so the map stays the size of
+        # one frame's detections however long the run is.
+        self._frames_seen = seen
 
     @staticmethod
     def _subject_tag(state, threshold=None):
@@ -1081,6 +1106,35 @@ class Command(BaseCommand):
         filename = f"{ts_label}_parking_{tag}.jpg"
         cv2.imwrite(str(self.violations_dir / filename), frame)
         image_url = violation_media_path(filename)
+
+        # The ONE vehicle this alert is about, cropped out of the same frame.
+        # The full image above shows every vehicle the zone is watching, which
+        # on a busy street is routinely two or three boxes the same "accruing"
+        # colour at once — this is the disambiguator, a picture of just the
+        # box that actually reached the threshold. Cropped from `frame` AFTER
+        # self.zone.draw() has already burned in that box's own label, so the
+        # crop carries its "N% in, M/60s" tag with it rather than a bare
+        # vehicle nobody can check against the table. Padded generously on top
+        # for that label, which is drawn above the box.
+        flagged_vehicle_image_url = ""
+        cfg = getattr(self, "cfg", None)
+        box = hit.get("box") if hit else None
+        if box is not None and frame is not None and (
+                cfg is None or cfg.parking_flagged_vehicle_enabled):
+            fh, fw = frame.shape[:2]
+            x1, y1, x2, y2 = box
+            pad_x = max(15, int(0.15 * (x2 - x1)))
+            pad_top = max(45, int(0.4 * (y2 - y1)))
+            pad_bottom = max(15, int(0.1 * (y2 - y1)))
+            cx1 = max(0, int(x1) - pad_x)
+            cy1 = max(0, int(y1) - pad_top)
+            cx2 = min(fw, int(x2) + pad_x)
+            cy2 = min(fh, int(y2) + pad_bottom)
+            crop = frame[cy1:cy2, cx1:cx2]
+            if crop.size:
+                flagged_name = f"{ts_label}_parking_{tag}_vehicle.jpg"
+                cv2.imwrite(str(self.violations_dir / flagged_name), crop)
+                flagged_vehicle_image_url = violation_media_path(flagged_name)
 
         # Write the ~30s evidence clip (annotated frames leading up to the
         # alert) — same pattern as watch_drinking/watch_smoking/watch_thief.
@@ -1171,7 +1225,20 @@ class Command(BaseCommand):
             # settings in force. An alert that cannot say which threshold it
             # was judged against cannot be checked afterwards.
             cues=self._zone_cues(hit),
+            # The zone rule only ever files a row once a vehicle REACHES the
+            # dwell threshold -- there is no separate "still counting" row the
+            # way the other four detectors' Monitoring watchlist entries are.
+            # So every row this command writes is already past that point, the
+            # same moment _publish_subjects calls "alerted" on the live view,
+            # and gets the same status: Likely, clamped to Possible while
+            # LIKELY_ENABLED is off. Without this, `level` stayed blank (its
+            # field default) and the Status card showed "-" for every parking
+            # alert instead of the Possible/Likely badge every other violation
+            # card carries.
+            level=scoring.clamp_level(scoring.VIOLATION),
+            peak_level=scoring.clamp_level(scoring.VIOLATION),
             image_url=image_url,
+            flagged_vehicle_image_url=flagged_vehicle_image_url,
             video_url=video_url,
             raw_video_url=raw_video_url,
             clip_offset=clip_offset,

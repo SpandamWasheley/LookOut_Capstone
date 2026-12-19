@@ -55,6 +55,18 @@ FRACTION_HYSTERESIS = 0.10
 # credit; the stationary test already tolerates ordinary detector jitter.
 MOVING_WEIGHT = 0.0
 STATIONARY_DIST = 0.15       # max centre drift (in box-widths) over the window to count as stopped
+# Floor under the box-width used for that ratio. Normal detector/tracker
+# jitter is roughly a constant number of PIXELS regardless of how big the
+# object is on screen — it does not shrink along with a distant vehicle's box.
+# Measured against STATIONARY_DIST's own fraction, that makes a near vehicle's
+# tolerance generous (0.15 of a 300px-wide car is 45px) and a far one's
+# vanishingly tight (0.15 of a 70px-wide motorcycle is ~10px) — so the same
+# ordinary jitter that a parked car shrugs off reads as "moving" on a distant
+# motorcycle nearly every window, and at MOVING_WEIGHT=0 each one of those
+# banks nothing. Only ever RAISES the effective width (max, not a replacement),
+# so a vehicle already wider than this is unaffected — this exists for the
+# camera's far edge, not to loosen the test generally.
+MIN_STATIONARY_WIDTH = 150.0
 STATIONARY_WINDOW = 3.0      # seconds of history for the stopped check
 DECAY_PER_SEC = 2.0          # score lost per second while DETECTED but outside the zone
 # A vehicle that is simply NOT DETECTED -- hidden behind a passing truck, a night
@@ -217,7 +229,7 @@ class VehicleState:
             return False  # not enough history yet
         _, x0, y0 = self.history[0]
         drift = max(math.hypot(x - x0, y - y0) for _, x, y in self.history)
-        return drift / _width(box) <= STATIONARY_DIST
+        return drift / max(_width(box), MIN_STATIONARY_WIDTH) <= STATIONARY_DIST
 
 
 class ObstructionZone:
@@ -537,8 +549,28 @@ class ObstructionZone:
         st.adopted = True
 
     def _cooldown_blocks(self, box, t):
+        """True only if `box` is plausibly the SAME vehicle as a recent alert.
+
+        Centre distance alone used to be the whole test, normalised by
+        whichever box is wider — which on a mixed-size street means the
+        radius around a TRUCK's alert is wide enough to cover a motorcycle
+        parked a full vehicle-length away, in its own, separate, no-parking
+        violation. That vehicle's score still reached the threshold (`inside
+        and not alerted and score >= alert_score` upstream had already fired
+        for it), but `_cooldown_blocks` swallowed the alert, and `st.alerted`
+        is set regardless of the outcome here — so the miss was permanent for
+        the rest of that vehicle's stay, not merely delayed.
+
+        Requiring actual overlap (the same test `_absorb_lost` uses to decide
+        a returning vehicle is the one that left, not a passer) keeps the
+        dedup working for its real purpose — a vehicle that alerted, was lost
+        by the tracker, and came back under an id `_absorb_lost` didn't manage
+        to link — without also silencing a second, distinct vehicle that
+        merely happens to be nearby.
+        """
         return any(
             t - at < COOLDOWN_SECONDS and _centre_dist(box, b) <= COOLDOWN_CENTER_DIST
+            and _iou(box, b) > 0
             for at, b in self._alert_log
         )
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { X, Loader2, Receipt, Ticket, Wallet, Leaf, Lock, ImagePlus, FileText } from "lucide-react";
+import { createPortal } from "react-dom";
+import { X, Loader2, Receipt, Ticket, Wallet, Leaf, Lock, ImagePlus, FileText, Camera } from "lucide-react";
 import { settleCitation, reopenCitation, getCitationFileBlob, attachReport } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { peso, fileSize } from "./settlementFormat";
@@ -83,25 +84,221 @@ function Section({ icon: Icon, title, children }) {
   );
 }
 
+// A picked picture at full size. Escape closes only this (capture phase +
+// stopImmediatePropagation), not the dialog underneath it.
+function Lightbox({ url, name, onClose }) {
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return createPortal(
+    <div className="fixed inset-0 z-[95] flex items-center justify-center p-6" role="dialog" aria-label={name || "Picture"}
+      style={{ background: "rgba(0,0,0,0.85)" }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <button type="button" onClick={onClose} aria-label="Close picture" className="absolute top-4 right-4 p-2 rounded-full"
+        style={{ background: "rgba(255,255,255,0.15)", color: "#fff" }}><X size={16} /></button>
+      <img src={url} alt={name || ""} className="rounded-lg" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />
+    </div>,
+    document.body,
+  );
+}
+
+// The laptop's camera, for photographing a paper receipt or ticket instead of
+// saving a picture first. A browser only offers it on https or localhost, and
+// only after the person allows it, so every way it can fail says so in words.
+// The stream is stopped on every way out (capture, cancel, Escape, unmount) --
+// a camera light left on after the dialog closes is the worst failure here.
+function CameraModal({ label, onCapture, onClose }) {
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+  const [shot, setShot] = useState(null);   // { blob, url } once a picture is taken
+  const [cameras, setCameras] = useState([]);  // every camera the browser can see
+  const [deviceId, setDeviceId] = useState(""); // "" = the browser's own default
+
+  const stop = () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  };
+
+  // Starts (or restarts, when another camera is picked) the stream. No
+  // facingMode on purpose: "environment" asks for a REAR camera, which a PC
+  // does not have, so Windows answered with the phone linked through Phone
+  // Link. With no preference the browser opens the PC's own webcam.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const video = deviceId
+          ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+          : { width: { ideal: 1920 }, height: { ideal: 1080 } };
+        const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+        stop();
+        streamRef.current = stream;
+        const v = videoRef.current;
+        if (v) { v.srcObject = stream; await v.play().catch(() => {}); }
+        setReady(true);
+        setError("");
+        // Names are only available once permission is granted, so list now.
+        const all = await navigator.mediaDevices.enumerateDevices();
+        if (cancelled) return;
+        setCameras(all.filter((d) => d.kind === "videoinput"));
+        if (!deviceId) setDeviceId(stream.getVideoTracks()[0]?.getSettings().deviceId ?? "");
+      } catch (e) {
+        if (cancelled) return;
+        setReady(false);
+        setError(
+          e?.name === "NotAllowedError" || e?.name === "SecurityError"
+            ? "Camera access is blocked. Allow the camera for this site in your browser's address bar, then try again."
+            : e?.name === "NotFoundError" || e?.name === "OverconstrainedError"
+              ? "No camera was found on this device."
+              : e?.name === "NotReadableError"
+                ? "The camera is being used by another app. Close it and try again."
+                : "The camera could not be started.");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [deviceId]);
+
+  // Whatever the stream, it is released when the window goes away.
+  useEffect(() => () => stop(), []);
+
+  // Capture phase and stopImmediatePropagation, so Escape closes only the
+  // camera and not the Settle dialog underneath it.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  useEffect(() => () => { if (shot) URL.revokeObjectURL(shot.url); }, [shot]);
+
+  const capture = () => {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = v.videoWidth;
+    canvas.height = v.videoHeight;
+    canvas.getContext("2d").drawImage(v, 0, 0);
+    canvas.toBlob((blob) => {
+      if (!blob) { setError("The picture could not be taken. Try again."); return; }
+      setShot({ blob, url: URL.createObjectURL(blob) });
+    }, "image/jpeg", 0.9);
+  };
+
+  const use = () => {
+    if (!shot) return;
+    const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+    const file = new File([shot.blob], `camera-${stamp}.jpg`, { type: "image/jpeg" });
+    stop();
+    onCapture(file);
+  };
+
+  const close = () => { stop(); onClose(); };
+  const btn = { background: "var(--secondary)", border: "1px solid var(--border)", color: "var(--foreground)" };
+
+  return createPortal(
+    <div className="fixed inset-0 z-[90] flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.7)" }}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
+      <div role="dialog" aria-label={`Take a photo: ${label}`} className="w-full rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        style={{ maxWidth: 640, background: "var(--card)", border: "1px solid var(--border)", maxHeight: "92vh" }}>
+        <div className="flex items-center justify-between gap-3 px-5 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+          <h2 className="text-[15px] font-bold" style={{ color: "var(--foreground)" }}>Take a photo · {label}</h2>
+          <button onClick={close} aria-label="Close camera" className="p-1.5 rounded-lg"
+            style={{ color: "var(--muted-foreground)", background: "var(--secondary)" }}><X size={14} /></button>
+        </div>
+        {cameras.length > 1 && !shot && (
+          <div className="px-5 py-2 flex items-center gap-2" style={{ borderBottom: "1px solid var(--border)" }}>
+            <label htmlFor="cam-pick" className="text-[12px] font-semibold flex-shrink-0" style={{ color: "var(--muted-foreground)" }}>Camera</label>
+            <select id="cam-pick" value={deviceId} onChange={(e) => { setReady(false); setDeviceId(e.target.value); }}
+              className="flex-1 min-w-0 text-[13px] rounded-lg px-2" style={{ ...inputStyle, height: 32 }}>
+              {cameras.map((c, i) => <option key={c.deviceId || i} value={c.deviceId}>{c.label || `Camera ${i + 1}`}</option>)}
+            </select>
+          </div>
+        )}
+        <div className="relative flex items-center justify-center" style={{ background: "#000", minHeight: 240 }}>
+          <video ref={videoRef} playsInline muted className="w-full"
+            style={{ maxHeight: "60vh", display: shot || error ? "none" : "block" }} />
+          {shot && <img src={shot.url} alt="Captured" className="w-full" style={{ maxHeight: "60vh", objectFit: "contain" }} />}
+          {error && <p className="px-6 py-10 text-center text-[13px]" style={{ color: "#fca5a5" }}>{error}</p>}
+          {!ready && !error && !shot && <Loader2 size={22} className="animate-spin absolute" style={{ color: "#fff" }} />}
+        </div>
+        <div className="px-5 py-3 flex items-center justify-end gap-2" style={{ borderTop: "1px solid var(--border)" }}>
+          {shot ? (
+            <>
+              <button type="button" onClick={() => setShot(null)} className="px-3.5 py-2 rounded-xl text-[13px] font-semibold" style={btn}>Retake</button>
+              <button type="button" onClick={use} className="px-3.5 py-2 rounded-xl text-[13px] font-semibold"
+                style={{ background: "#10b981", color: "#fff" }}>Use photo</button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={close} className="px-3.5 py-2 rounded-xl text-[13px] font-semibold" style={btn}>Cancel</button>
+              <button type="button" onClick={capture} disabled={!ready}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-semibold disabled:opacity-50"
+                style={{ background: "#10b981", color: "#fff" }}><Camera size={14} /> Capture</button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 // An image picker the same height as a text input: a small preview, the file's
 // name, and one "Choose" / "Remove" button inside the box.
-function ImagePick({ file, onChange, invalid, label }) {
+function ImagePick({ file, onChange, invalid, label, existing }) {
   const inputRef = useRef(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const hasCamera = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
   const preview = useFileUrl(file);
+  const [viewing, setViewing] = useState(false);
   return (
     <div className="flex items-center gap-2 px-2 rounded-lg" aria-label={label}
       style={{ ...inputStyle, borderColor: invalid ? "#ef4444" : "var(--border)" }}>
-      {preview
-        ? <img src={preview} alt="" className="rounded object-cover flex-shrink-0" style={{ width: 24, height: 24 }} />
+      {!file && existing
+        ? <ProofThumb citationId={existing.citationId} kind={existing.kind} size={24} label={label} />
+        : preview
+        ? (
+          <button type="button" onClick={() => setViewing(true)} aria-label={`View picture: ${file.name}`} title="Click to view"
+            className="flex-shrink-0 rounded" style={{ width: 24, height: 24, cursor: "zoom-in", padding: 0, border: 0, background: "none" }}>
+            <img src={preview} alt="" className="rounded object-cover" style={{ width: 24, height: 24 }} />
+          </button>
+        )
         : <ImagePlus size={14} className="flex-shrink-0" style={{ color: "var(--muted-foreground)" }} />}
-      <span className="flex-1 min-w-0 truncate text-[13px]" style={{ color: file ? "var(--foreground)" : "var(--muted-foreground)" }}>
-        {file ? file.name : "No image"}
+      <span className="flex-1 min-w-0 truncate text-[13px]" style={{ color: file || existing ? "var(--foreground)" : "var(--muted-foreground)", cursor: file ? "zoom-in" : undefined }}
+        onClick={file ? () => setViewing(true) : undefined}>
+        {file ? file.name : existing ? "Photo already attached" : "No image"}
       </span>
+      {existing && !file && <span className="text-[11px] font-semibold flex-shrink-0" style={{ color: "#10b981" }}>Attached</span>}
+      {!file && hasCamera && (
+        <button type="button" onClick={() => setCameraOpen(true)} aria-label={`Take a photo with the camera: ${label}`}
+          title="Take a photo with the camera"
+          className="flex items-center gap-1 text-[12px] font-semibold px-2 py-0.5 rounded-md flex-shrink-0"
+          style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--foreground)" }}>
+          <Camera size={12} /> Camera
+        </button>
+      )}
       <button type="button" onClick={() => (file ? onChange(null) : inputRef.current?.click())}
         className="text-[12px] font-semibold px-2 py-0.5 rounded-md flex-shrink-0"
         style={{ background: "var(--card)", border: "1px solid var(--border)", color: file ? "#ef4444" : "var(--foreground)" }}>
-        {file ? "Remove" : "Choose"}
+        {file ? "Remove" : existing ? "Replace" : "Choose"}
       </button>
+      {viewing && preview && <Lightbox url={preview} name={file?.name} onClose={() => setViewing(false)} />}
+      {cameraOpen && (
+        <CameraModal label={label} onClose={() => setCameraOpen(false)}
+          onCapture={(f) => { setCameraOpen(false); onChange(f); }} />
+      )}
       <input ref={inputRef} type="file" accept="image/jpeg,image/png" className="hidden"
         onChange={(e) => { onChange(e.target.files?.[0] ?? null); e.target.value = ""; }} />
     </div>
@@ -124,8 +321,17 @@ function ReviewRow({ label, children }) {
 
 function ReviewImage({ file }) {
   const url = useFileUrl(file);
+  const [viewing, setViewing] = useState(false);
   if (!url) return null;
-  return <img src={url} alt="" className="rounded-lg object-cover flex-shrink-0" style={{ width: 84, height: 84, border: "1px solid var(--border)" }} />;
+  return (
+    <>
+      <button type="button" onClick={() => setViewing(true)} aria-label={`View picture: ${file.name}`} title="Click to view"
+        className="flex-shrink-0" style={{ padding: 0, border: 0, background: "none", cursor: "zoom-in" }}>
+        <img src={url} alt="" className="rounded-lg object-cover" style={{ width: 84, height: 84, border: "1px solid var(--border)" }} />
+      </button>
+      {viewing && <Lightbox url={url} name={file.name} onClose={() => setViewing(false)} />}
+    </>
+  );
 }
 
 // Rows on the left, the section's picture (if it has one) on the right, so a
@@ -272,7 +478,7 @@ export function SettleDialog({ citation, summary, onClose, onDone }) {
           <Section icon={Ticket} title="Ticket">
             <ReviewBody file={ticketPhoto}>
               <ReviewRow label="Ticket no.">{ticket.trim()}</ReviewRow>
-              <ReviewRow label="Photo of ticket">{ticketPhoto ? ticketPhoto.name : ""}</ReviewRow>
+              <ReviewRow label="Photo of ticket">{ticketPhoto ? ticketPhoto.name : citation.attachments?.ticket_photo ? "Already attached" : ""}</ReviewRow>
             </ReviewBody>
           </Section>
           <Section icon={Wallet} title="Payment">
@@ -307,7 +513,8 @@ export function SettleDialog({ citation, summary, onClose, onDone }) {
             style={{ ...inputStyle, fontFamily: "'DM Mono', monospace", borderColor: errors.ticket_id ? "#ef4444" : "var(--border)" }} />
         </Field>
         <Field label="Photo of ticket">
-          <ImagePick file={ticketPhoto} onChange={setTicketPhoto} label="Photo of ticket" />
+          <ImagePick file={ticketPhoto} onChange={setTicketPhoto} label="Photo of ticket"
+            existing={citation.attachments?.ticket_photo ? { citationId: citation.id, kind: "ticket" } : null} />
         </Field>
       </Section>
 

@@ -124,3 +124,9 @@ db.sqlite3.bak-*
 
 # Local run marker written by the detection scripts (a bare timestamp)
 .last_safe_stamp
+
+# Per-run diagnostic traces (core/vision/run_trace.py)
+lookout_backend/run_traces/
+
+# Unblurred originals of evidence clips (admin-only; see core/vision/privacy.py)
+lookout_backend/private_evidence/

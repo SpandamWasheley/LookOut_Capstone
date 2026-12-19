@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useDeferredValue, useEffect, useState } from "react";
 import {
   UserPlus, UserCog, Users, Radio, CheckCircle, Clock, X, Shield, MapPin, Edit2, Trash2,
   Mail, Lock, Shuffle, Loader2, ChevronRight, ChevronLeft, ChevronDown, AlertTriangle,
-  Smartphone, Info,
+  Smartphone, Info, Search, Filter, ArrowUpDown, Check,
 } from "lucide-react";
 import {
   getOfficers, updateOfficer, deleteOfficer, sendOfficerCode, verifyOfficerCode, registerPersonnel,
@@ -11,6 +11,7 @@ import {
 import { formatPhone, isValidPhone } from "./phone";
 import { NoticeDialog } from "./ConfirmDialog";
 import { NotificationBell } from "./NotificationBell";
+import { SkeletonTableRows } from "./Skeletons";
 
 const statusConfig = {
   "on-duty":    { label: "On duty",    color: "#10b981", bg: "rgba(16,185,129,0.1)",  icon: CheckCircle },
@@ -630,6 +631,11 @@ export function OfficersPage({ alerts = [], onOpenAlerts = () => {} }) {
   const [showAdd, setShowAdd] = useState(null); // "officer" | "dispatcher" | "both" | null
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [filterRole, setFilterRole] = useState("all"); // all | officer | dispatcher | both
+  const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const searchPending = deferredSearch !== search;
+  const [sortAZ, setSortAZ] = useState(true); // A-Z (true) or Z-A
+  const [typeMenuOpen, setTypeMenuOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null); // { type, id }
   const [editTarget, setEditTarget] = useState(null); // { type, dbId, name, email }
 
@@ -679,12 +685,26 @@ export function OfficersPage({ alerts = [], onOpenAlerts = () => {} }) {
   const showOfficers = filterRole === "all" || filterRole === "officer" || filterRole === "both";
   const showDispatchers = filterRole === "all" || filterRole === "dispatcher" || filterRole === "both";
 
-  const filtered = officers.filter((o) =>
-    filterRole === "officer" ? !isBoth(o) : filterRole === "both" ? isBoth(o) : true,
-  );
-  const visibleDispatchers = dispatchers.filter((d) =>
-    filterRole === "dispatcher" ? d.role !== "both" : filterRole === "both" ? d.role === "both" : true,
-  );
+  // Search runs over the fields a person is looked up by; sort is by name.
+  const matches = (p) => {
+    const q = deferredSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [p.name, p.badge, p.email, p.username].some((v) => (v ?? "").toLowerCase().includes(q));
+  };
+  const byName = (a, b) => (sortAZ ? 1 : -1) * (a.name ?? "").localeCompare(b.name ?? "", undefined, { sensitivity: "base" });
+  const filtered = officers
+    .filter((o) => (filterRole === "officer" ? !isBoth(o) : filterRole === "both" ? isBoth(o) : true))
+    .filter(matches)
+    .sort(byName);
+  const visibleDispatchers = dispatchers
+    .filter((d) => (filterRole === "dispatcher" ? d.role !== "both" : filterRole === "both" ? d.role === "both" : true))
+    .filter(matches)
+    .sort(byName);
+  // A "both" account sits in both tables but is one person.
+  const peopleShown = new Set([
+    ...(showOfficers ? filtered.map((o) => o.username || o.id) : []),
+    ...(showDispatchers ? visibleDispatchers.map((d) => d.username || d.email || d.id) : []),
+  ]).size;
 
   const handleAdd = async () => {
     try {
@@ -770,29 +790,78 @@ export function OfficersPage({ alerts = [], onOpenAlerts = () => {} }) {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto flex flex-col px-6 py-5 gap-4">
-        {/* Filter tabs */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          {ROLE_FILTERS.map((f) => (
+      <div className="flex-1 overflow-y-auto scrollbar-visible flex flex-col px-6 py-5 gap-4">
+        {/* Toolbar: search on the left; type filter, A-Z toggle and the count on the right,
+            the same arrangement as Violations and Records. */}
+        <div className="flex items-center flex-wrap gap-x-3 gap-y-2 flex-shrink-0">
+          <div className="relative flex-1 min-w-[12rem] max-w-[400px] mr-3">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: "var(--muted-foreground)" }} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by name, badge, email or username…"
+              className="w-full pl-8 pr-3 py-1.5 rounded-lg text-[14px] outline-none"
+              style={{ background: "var(--secondary)", border: "1px solid var(--border)", color: "var(--foreground)" }}
+            />
+          </div>
+
+          <div className="flex items-center flex-wrap gap-1.5 ml-auto min-w-0">
+            <div className="relative flex-shrink-0">
+              <button
+                onClick={() => setTypeMenuOpen((v) => !v)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14px] font-medium transition-all"
+                style={{
+                  background: filterRole !== "all" ? "var(--primary)" : "var(--secondary)",
+                  color: filterRole !== "all" ? "var(--primary-foreground)" : "var(--muted-foreground)",
+                  border: `1px solid ${filterRole !== "all" ? "var(--primary)" : "var(--border)"}`,
+                }}
+              >
+                <Filter size={11} /> {filterRole === "all" ? "Type" : ROLE_FILTERS.find((f) => f.key === filterRole)?.label}
+                <ChevronDown size={11} style={{ transform: typeMenuOpen ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
+              </button>
+              {typeMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setTypeMenuOpen(false)} />
+                  <div className="absolute right-0 top-full mt-2 w-fit min-w-[10rem] rounded-xl overflow-hidden shadow-2xl z-50 py-1"
+                    style={{ background: "var(--card)", border: "1px solid var(--border)" }}>
+                    {ROLE_FILTERS.map((f) => (
+                      <button
+                        key={f.key}
+                        onClick={() => { setFilterRole(f.key); setTypeMenuOpen(false); }}
+                        className="w-full flex items-center gap-2.5 px-3.5 py-1.5 text-[14px] text-left transition-colors"
+                        style={{ color: "var(--foreground)" }}
+                        onMouseEnter={(e) => (e.currentTarget.style.background = "var(--secondary)")}
+                        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                      >
+                        <span className="w-2 h-2 rounded-full flex-shrink-0"
+                          style={{ background: f.key === "all" ? "var(--muted-foreground)" : f.color }} />
+                        <span className="flex-1">{f.key === "all" ? "All types" : f.label}</span>
+                        {filterRole === f.key && <Check size={13} />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
             <button
-              key={f.key}
-              onClick={() => setFilterRole(f.key)}
-              className="px-3 py-1 text-xs font-medium rounded-full transition-all"
-              style={{
-                background: filterRole === f.key ? f.bg : "var(--secondary)",
-                color:      filterRole === f.key ? (f.key === "all" ? "var(--primary-foreground)" : f.color) : "var(--muted-foreground)",
-                border:     `1px solid ${filterRole === f.key ? f.color + "40" : "var(--border)"}`,
-              }}
+              onClick={() => setSortAZ((v) => !v)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14px] font-medium transition-all whitespace-nowrap flex-shrink-0"
+              style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}
             >
-              {f.label}
+              <ArrowUpDown size={12} /> {sortAZ ? "A – Z" : "Z – A"}
             </button>
-          ))}
+
+            <span className="text-[14px] whitespace-nowrap flex-shrink-0" style={{ color: "var(--muted-foreground)" }}>
+              {peopleShown} {peopleShown === 1 ? "person" : "people"}
+            </span>
+          </div>
         </div>
 
         {showOfficers && (
           <>
           {/* Table */}
-          <div className="rounded-xl flex-shrink-0" style={{ border: "1px solid var(--border)", maxHeight: 420, overflowY: "auto" }}>
+          <div className="rounded-xl flex-shrink-0 scrollbar-visible lk-results" data-pending={searchPending || undefined} style={{ border: "1px solid var(--border)", maxHeight: 420, overflowY: "auto" }}>
             {/* Header */}
             <div
               className="grid px-4 py-2.5 text-[13px] font-semibold sticky top-0"
@@ -812,10 +881,7 @@ export function OfficersPage({ alerts = [], onOpenAlerts = () => {} }) {
             </div>
 
             {loading ? (
-              <div className="flex flex-col items-center justify-center py-16 gap-2" style={{ background: "var(--card)" }}>
-                <Loader2 size={24} className="animate-spin" style={{ color: "var(--muted-foreground)" }} />
-                <div className="text-sm font-medium text-white">Loading officers…</div>
-              </div>
+              <SkeletonTableRows count={7} label="Loading personnel" />
             ) : loadError ? (
               <div className="flex flex-col items-center justify-center py-16 gap-2" style={{ background: "var(--card)" }}>
                 <AlertTriangle size={24} style={{ color: "#ef4444" }} />
@@ -828,10 +894,10 @@ export function OfficersPage({ alerts = [], onOpenAlerts = () => {} }) {
                 return (
                   <div
                     key={officer.id}
-                    className="grid px-4 py-3 items-center transition-colors hover:bg-white/[0.02] group"
+                    className="lk-row-in grid px-4 py-3 items-center transition-[background-color] hover:bg-white/[0.02] group"
                     style={{
                       gridTemplateColumns: "2fr 2fr 1.4fr 1.2fr 0.6fr",
-                      borderBottom: idx < filtered.length - 1 ? "1px solid var(--border)" : "none",
+                      borderBottom: idx < filtered.length - 1 ? "1px solid var(--border)" : "1px solid transparent",
                       background: "var(--card)",
                     }}
                   >
@@ -923,8 +989,8 @@ export function OfficersPage({ alerts = [], onOpenAlerts = () => {} }) {
               </div>
             ) : (
               visibleDispatchers.map((d, idx) => (
-                <div key={d.id} className="grid px-4 py-3 items-center transition-colors hover:bg-white/[0.02] group"
-                  style={{ gridTemplateColumns: "2fr 2fr 1.4fr 1.2fr 0.6fr", borderBottom: idx < visibleDispatchers.length - 1 ? "1px solid var(--border)" : "none", background: "var(--card)" }}>
+                <div key={d.id} className="lk-row-in grid px-4 py-3 items-center transition-[background-color] hover:bg-white/[0.02] group"
+                  style={{ gridTemplateColumns: "2fr 2fr 1.4fr 1.2fr 0.6fr", borderBottom: idx < visibleDispatchers.length - 1 ? "1px solid var(--border)" : "1px solid transparent", background: "var(--card)" }}>
                   <div className="flex items-center gap-3">
                     <div className="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold flex-shrink-0"
                       style={{ background: "rgba(245,158,11,0.15)", color: "#f59e0b" }}>

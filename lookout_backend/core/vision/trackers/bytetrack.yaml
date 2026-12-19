@@ -21,6 +21,24 @@
 #
 # This does not replace _absorb_lost, which still catches the churn this
 # misses. It reduces how often that recovery is needed at all.
+#
+# match_thresh is a MAXIMUM matching COST (1 - IoU), not a minimum overlap: a
+# detection continues a track only if 1 - IoU <= match_thresh. So LOWER is
+# STRICTER (0.6 needs IoU >= 0.4; stock 0.8 needs >= 0.2; 0.9 needs >= 0.1).
+#
+# CHURN FIX 2026-12-05 (reversible): this was 0.6, set on 2026-11-28 for
+# Parkingnightfar.mkv on the belief that lowering it LOOSENED matching. It
+# does the opposite. A vehicle moving about its own width between processed
+# frames overlaps its old box by less than 0.4, so every one became a new id.
+# Measured on 2 min of Parking_far_day / Parkingnightfar / parktraffic
+# (scratchpad churn_test.py), new ids per minute:
+#     0.6  158 / 116 / 226      0.8  52 / 49 / 89      0.9  43 / 40 / 69
+# Parked vehicles were unaffected either way (ids that switched while the
+# box barely moved: ~equal, slightly worse at 0.6), which is why alerts never
+# showed it. 0.9 churns least but hands ids to the wrong vehicle more often
+# ("jumps" 5-9 vs 2-10), which is the risk for inherited seconds, so stock 0.8.
+# TO REVERT: set match_thresh back to 0.6 (and the test in
+# tests_occlusion_handover.py::test_the_rest_matches_stock to 0.6).
 tracker_type: bytetrack
 track_high_thresh: 0.25
 track_low_thresh: 0.1

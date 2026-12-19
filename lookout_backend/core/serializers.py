@@ -214,13 +214,16 @@ def _format_full_name(last, first, middle, suffix):
 class ViolatorSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     citation_count = serializers.SerializerMethodField()
+    # Records still open (not yet settled) -- the Individuals list shows
+    # "open / total" from this and the two counts together.
+    open_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Violator
         fields = [
             "id", "first_name", "middle_name", "last_name", "suffix", "full_name",
             "normalized_name", "aliases", "first_seen", "last_seen",
-            "citation_count",
+            "citation_count", "open_count",
         ]
         read_only_fields = ["normalized_name", "aliases", "first_seen", "last_seen"]
 
@@ -234,6 +237,16 @@ class ViolatorSerializer(serializers.ModelSerializer):
         # (e.g. the merge response).
         annotated = getattr(obj, "citation_count", None)
         return annotated if annotated is not None else obj.citations.count()
+
+
+def _open_count(self, obj):
+    annotated = getattr(obj, "open_count", None)
+    if annotated is not None:
+        return annotated
+    return obj.citations.filter(settlement_status=Citation.SettlementStatus.OPEN).count()
+
+
+ViolatorSerializer.get_open_count = _open_count
 
 
 def is_reopened(alert):
@@ -255,6 +268,8 @@ class CitationSerializer(serializers.ModelSerializer):
     # True while the alert this citation belongs to has been REOPENED and not yet closed again:
     # the one state in which an admin may delete the citation (see CitationViewSet.destroy).
     alert_reopened = serializers.SerializerMethodField()
+    # The alert's readable code (ALT-0042), so a person's records can be searched by it.
+    alert_code = serializers.SerializerMethodField()
     # Web sends neither field and gets today's behaviour unchanged: resolve
     # the alert on save, no idempotency key. Mobile sends both — false while
     # more violators from the same scene are still being cited, and a
@@ -265,21 +280,105 @@ class CitationSerializer(serializers.ModelSerializer):
     # this field — a repeat client_uuid must reach perform_create so it can
     # return the existing citation, not fail validation before we get there.
     client_uuid = serializers.UUIDField(required=False, allow_null=True, validators=[])
+    # Optional. Normalised to "+639..." so the same number written two ways is
+    # one number in the history; see to_representation for who gets to read it.
+    violator_phone = serializers.CharField(required=False, allow_blank=True, max_length=30)
+    # Closure. Everyone sees whether a record is open or settled; the detail
+    # (amount, receipt number, remarks, who, history) is admin-only, see
+    # to_representation. Never writable here: only /settle/ and /reopen/ move it.
+    settlement = serializers.SerializerMethodField()
+    # The number on the paper ticket, typed by the officer. Optional; blank means "no ticket yet".
+    ticket_id = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=60, validators=[])
 
     class Meta:
         model = Citation
         fields = [
             "id", "alert", "violator", "violator_name",
             "first_name_entered", "middle_name_entered", "last_name_entered", "suffix_entered",
-            "officer", "officer_name", "barangay_of_violation", "violator_barangay",
-            "violations", "violation_labels", "alert_reopened",
+            "officer", "officer_name", "barangay_of_violation", "violator_barangay", "violator_phone",
+            "violations", "violation_labels", "alert_reopened", "alert_code",
             "notes", "created_by", "created_at",
-            "resolve_alert", "client_uuid",
+            "resolve_alert", "client_uuid", "settlement_status", "settlement", "ticket_id",
         ]
-        read_only_fields = ["created_by", "created_at"]
+        read_only_fields = ["created_by", "created_at", "settlement_status"]
+
+    def validate_ticket_id(self, value):
+        from core.settlement import normalize_ticket
+        cleaned = normalize_ticket(value)
+        if cleaned is None:
+            return None
+        clash = Citation.objects.filter(ticket_id__iexact=cleaned)
+        if self.instance is not None:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError("That ticket number is already used.")
+        return cleaned
+
+    def get_settlement(self, obj):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        is_admin = bool(user and user.is_authenticated and user.role == User.Role.ADMIN)
+        out = {"status": obj.settlement_status}
+        if not is_admin:
+            return out
+        def num(v):
+            return None if v is None else float(v)
+        out.update({
+            "method": obj.settlement_method,
+            "method_label": obj.get_settlement_method_display() if obj.settlement_method else "",
+            "amount": num(obj.settlement_amount),
+            "or_number": obj.settlement_or_number,
+            "hours": num(obj.settlement_hours),
+            "remarks": obj.settlement_remarks,
+            "area_cleaned": obj.settlement_area_cleaned or None,
+            "has_evidence": bool(obj.settlement_evidence),
+            "has_proof": bool(obj.settlement_proof),
+            "settled_by_name": (obj.settled_by.display_name or obj.settled_by.username if obj.settled_by_id else ""),
+            "settled_at": obj.settled_at,
+            "events": [
+                {"id": e.id, "action": e.action, "at": e.at, "reason": e.reason,
+                 "by_name": ((e.by.display_name or e.by.username) if e.by_id else ""),
+                 "snapshot": {k: v for k, v in (e.snapshot or {}).items() if k not in ("proof", "evidence", "ticket_photo")},
+                 "has_proof": bool((e.snapshot or {}).get("proof")),
+                 "has_evidence": bool((e.snapshot or {}).get("evidence"))}
+                for e in obj.settlement_events.select_related("by").all()
+            ],
+        })
+        return out
+
+    def get_alert_code(self, obj):
+        return obj.alert.code if obj.alert_id else None
 
     def get_alert_reopened(self, obj):
         return is_reopened(obj.alert)
+
+    def validate_violator_phone(self, value):
+        try:
+            return normalize_ph_mobile(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+
+    def to_representation(self, instance):
+        """A violator's phone number is personal data: administrators read it,
+        and so does the officer who entered it (their own edit form has to show
+        what they typed). Everyone else gets the citation without it."""
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        allowed = bool(user and user.is_authenticated and (
+            user.role == User.Role.ADMIN or instance.created_by_id == user.id
+        ))
+        if not allowed:
+            data.pop("violator_phone", None)
+        # Ticket photo and the attached report are private files: admins are told
+        # they exist (and the report's name and size); nobody else is.
+        if user and user.is_authenticated and user.role == User.Role.ADMIN:
+            data["attachments"] = {
+                "ticket_photo": bool(instance.ticket_photo),
+                "report": ({"name": instance.report_name, "size": instance.report_size}
+                           if instance.report_file else None),
+            }
+        return data
 
     def validate_violations(self, value):
         if not value:
@@ -370,6 +469,8 @@ class AlertSerializer(serializers.ModelSerializer):
     video_url = serializers.SerializerMethodField()
     raw_video_url = serializers.SerializerMethodField()
     suspect_image_url = serializers.SerializerMethodField()
+    flagged_vehicle_image_url = serializers.SerializerMethodField()
+    object_crop_image_url = serializers.SerializerMethodField()
 
     # Spec 2: "watch/warning/violation" reads as three severities of the same
     # claim; Monitoring/Possible/Confirmed reads as three degrees of certainty,
@@ -385,7 +486,9 @@ class AlertSerializer(serializers.ModelSerializer):
         cam = obj.camera
         if cam is None:
             return ""
-        return "Uploaded footage" if cam.code.endswith("-TEST") else cam.name
+        # TEMPORARY (promo footage): uploaded-footage alerts are labelled as the
+        # barangay's real camera. Restore: return "Uploaded footage" for -TEST codes.
+        return "Hikvision DS-2CD1047G2" if cam.code.endswith("-TEST") else cam.name
 
     def get_citation_issued(self, obj):
         return obj.citations.exists()
@@ -446,6 +549,21 @@ class AlertSerializer(serializers.ModelSerializer):
     def to_representation(self, obj):
         data = super().to_representation(obj)
         data["level"] = self._shown_level(obj)
+        # The unblurred originals (core/vision/privacy.py): offered to admins
+        # only, and only where the file exists. Everyone else gets no key at
+        # all, so the blur cannot be switched off by a client that is not one.
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        from core.permissions import can_view_unblurred
+        if user is not None and can_view_unblurred(user):
+            from core.vision import privacy
+            import os
+            for field, url in (("original_video_url", obj.video_url),
+                               ("original_raw_video_url", obj.raw_video_url)):
+                if url and os.path.exists(privacy.original_path(url)):
+                    kind = "annotated" if field == "original_video_url" else "raw"
+                    data[field] = request.build_absolute_uri(
+                        f"/api/alerts/{obj.code}/original/{kind}/")
         return data
 
     def get_peak_level_label(self, obj):
@@ -466,6 +584,13 @@ class AlertSerializer(serializers.ModelSerializer):
             # an uploaded clip this sits -- `timestamp` is wall clock.
             "suspect_image_url", "suspect_status", "owner_left_at", "footage_offset",
             "clip_offset", "annotated_offset",
+            # Illegal parking only: a crop of the one vehicle this specific
+            # alert fired for, so a busy frame with several vehicles the same
+            # colour doesn't leave a reviewer guessing which box it was.
+            "flagged_vehicle_image_url",
+            # Improper disposal only: the exact crop handed to the zero-shot
+            # bag check, beside its Object confidence.
+            "object_crop_image_url",
             # Weighted-sum scoring (core/vision/scoring.py). `level` is what the
             # dashboard should badge on -- `confidence` is now a violation
             # likelihood, so a bare percentage badge reads differently than it
@@ -486,6 +611,7 @@ class AlertSerializer(serializers.ModelSerializer):
             "level", "level_label", "peak_level", "peak_level_label", "last_seen_at",
             "object_confidence", "cues", "ai_context", "timeline", "needs_reassignment",
             "suspect_status", "owner_left_at", "footage_offset", "clip_offset", "annotated_offset",
+            "flagged_vehicle_image_url", "object_crop_image_url",
             # Who reviewed it is recorded FROM the authenticated request, so a
             # client cannot name somebody else as the reviewer.
             "reviewed_by", "reviewed_by_name", "reviewed_at",
@@ -560,6 +686,12 @@ class AlertSerializer(serializers.ModelSerializer):
     def get_suspect_image_url(self, obj):
         return self._resolve_media_url(obj.suspect_image_url)
 
+    def get_flagged_vehicle_image_url(self, obj):
+        return self._resolve_media_url(obj.flagged_vehicle_image_url)
+
+    def get_object_crop_image_url(self, obj):
+        return self._resolve_media_url(obj.object_crop_image_url)
+
 
 class SystemSettingsSerializer(serializers.ModelSerializer):
     # The spec value of every adjustable timing, so the UI can show 'default' and reset.
@@ -574,7 +706,7 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
         model = SystemSettings
         fields = [
             "parking_enabled", "parking_confidence", "parking_dwell",
-            "parking_move_tolerance",
+            "parking_move_tolerance", "parking_flagged_vehicle_enabled",
             "smoking_enabled", "smoking_confidence", "smoking_dwell",
             "thief_enabled", "thief_confidence", "thief_dwell",
             "drinking_enabled", "drinking_confidence", "drinking_dwell",
@@ -587,8 +719,11 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
             "disposal_cooldown_dist", "disposal_min_area", "disposal_max_area",
             "disposal_ignore_movers",
             "disposal_warmup_seconds", "disposal_recheck_seconds",
+            "disposal_recheck_enabled",
+            "disposal_presence_recheck_seconds", "disposal_presence_recheck_enabled",
             "disposal_owner_radius", "disposal_owner_away_seconds",
             "disposal_owner_max_hold", "disposal_suspect_confidence",
+            "disposal_object_crop_enabled",
             "disposal_collection_enabled", "disposal_collection_start",
             "disposal_collection_end", "disposal_collection_days",
             "vlm_enabled", "vlm_model", "vlm_model_holdup", "vlm_endpoint",
@@ -599,7 +734,7 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
             "alert_cooldown", "evidence_retention_days", "evidence_auto_purge", "show_testing_tools", "auto_start_detection",
             "recording_enabled", "recording_mode", "recording_segment_minutes",
             "recording_retention_days", "recording_max_gb", "recording_timestamp",
-            "sms_alerts_enabled",
+            "sms_alerts_enabled", "dispatcher_blur_toggle",
             "updated_at", "spec_defaults",
         ]
         read_only_fields = ["updated_at", "spec_defaults"]

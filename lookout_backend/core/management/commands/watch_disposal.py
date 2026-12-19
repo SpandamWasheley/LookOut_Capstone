@@ -78,6 +78,7 @@ in the clip for a file; a file with no --clock skips the rule, with one warning.
 
 import datetime
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -91,9 +92,11 @@ from django.utils import timezone
 
 from core import descriptions
 from core import timeline
+from core import zones
 from core.media import violation_media_path
 from core.models import Alert, Camera, SystemSettings, ViolationType
 from core.vision import clock as vclock
+from core.vision import run_trace
 from core.vision import spec_settings
 from core.vision.progress import Spinner
 
@@ -106,6 +109,9 @@ with Spinner("Loading PyTorch", tty_only=True):
     from core.vision import zone_autodetect as autodetect     # noqa: E402
     from core.vision import scoring                           # noqa: E402
     from core.vision import trim as trimming                  # noqa: E402
+    # The merged detectors' background clip writer (one worker thread, a
+    # keyed queue, flushed at exit), reused rather than duplicated.
+    from core.management.commands import _incidents           # noqa: E402
 
 DISPOSAL_CAMERA_CODE = "CAM-SMOKE-01"
 SETTINGS_REFRESH_SECONDS = 5
@@ -115,6 +121,10 @@ SETTINGS_REFRESH_SECONDS = 5
 # after the drop, and a pre-roll anchored there would miss the only moment
 # worth watching.
 RAW_CLIP_PRE_DROP_SECONDS = 5.0
+# A rebuilt clip (see _takeover_evidence) reaches back at most this far from the
+# moment of the new peak, so a row raised minutes after it was filed does not
+# produce a multi-minute clip.
+TAKEOVER_LOOKBACK_SECONDS = 90.0
 # The collection window is a local-time rule, so a live stream is read in
 # Manila time explicitly rather than in whatever zone the host is set to.
 COLLECTION_TZ = ZoneInfo("Asia/Manila")
@@ -129,12 +139,28 @@ class Command(BaseCommand):
     clock_start = None
     _window_warned = False
     presence_seconds = disposal_cv.PRESENCE_RECHECK_SECONDS
+    # --presence-seconds on the command line, kept separate from the class
+    # attribute above (which tests read directly) so _presence_seconds(cfg)
+    # can tell "the operator pinned this" apart from "nothing overrides the
+    # Settings value yet". Class-level for the same reason as clock_start.
+    presence_override = None
 
     help = (
         "Detects improper disposal: an object that appears, stops moving and is "
         "then confirmed to be a garbage/plastic bag by a zero-shot check. Needs "
         "no training data for the bag class."
     )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Defaults for everything the run trace and the takeover rebuild read, so
+        # a Command that never went through handle() (every unit test) behaves
+        # as "no trace, nothing to rebuild" instead of raising.
+        self.trace = None
+        self._trace_codes = {}
+        self._trace_ids = {}
+        self._trace_framed = False
+        self._row_clip = {}
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -156,6 +182,13 @@ class Command(BaseCommand):
         parser.add_argument(
             "--model", default=disposal_cv.DEFAULT_WORLD_MODEL,
             help="YOLO-World weights for the bag check (auto-downloads).",
+        )
+        parser.add_argument(
+            "--engine", action="store_true",
+            help="Run the bag check as a pre-built TensorRT engine instead of "
+                 "PyTorch. Must already exist -- see "
+                 "`manage.py export_disposal_engine`; this never falls back "
+                 "silently to PyTorch.",
         )
         parser.add_argument(
             "--confidence", type=float, default=None,
@@ -187,6 +220,23 @@ class Command(BaseCommand):
             help="Footage start time for a video FILE, e.g. \"2026-10-27 05:00\" "
                  "(Manila time). Drives the waste-collection window. Ignored for "
                  "live streams; a file without it skips the window rule.",
+        )
+        parser.add_argument(
+            "--presence-hold", action="store_true",
+            help="Switch the presence hold ON: anyone beside an object delays "
+                 "judging it for as long as they stay. OFF by default since the "
+                 "Dec 2026 waste evaluation (it fixed drinking/smoking false "
+                 "alarms but missed real piles).",
+        )
+        parser.add_argument(
+            "--no-presence-hold", action="store_true",
+            help="Kept so older scripts still run; the hold is already off by "
+                 "default.",
+        )
+        parser.add_argument(
+            "--skip-covered", action="store_true",
+            help="With the presence hold off: skip a look only while a person's "
+                 "box covers the object (at least half of it). Default off.",
         )
         parser.add_argument("--start", default=None, help="Trim: start at this position.")
         parser.add_argument("--end", default=None, help="Trim: stop at this position.")
@@ -239,12 +289,31 @@ class Command(BaseCommand):
         self._persons = self._vehicles = None
         self._movers_at = -1e9
         self._mover_warned = False
+        # (timestamp, person boxes) for the last few seconds, for the presence
+        # hold. See disposal.people_near.
+        self._person_log = []
+        # The flight recorder (core/vision/run_trace.py). None until a run over
+        # an uploaded clip opens one; every hook below goes through `_tr`, which
+        # does nothing without it and can never raise.
+        self.trace = None
+        self._trace_codes = {}
+        self._trace_ids = {}
+        self._trace_framed = False
+        # alert pk -> {"cand": the candidate that filed it, "end": footage second
+        # its raw clip stops at}. Lets a row know whether a LATER candidate's
+        # drop lies beyond what its clip shows. See _takeover_evidence.
+        self._row_clip = {}
 
+        # OFF unless asked for (--presence-hold); --no-presence-hold wins if both are given.
+        self.no_presence_hold = (options.get("no_presence_hold", False)
+                                 or not options.get("presence_hold", False))
+        self.skip_covered = options.get("skip_covered", False)
         self.dry_run = options["dry_run"]
         self.conf_override = options["confidence"]
         self.static_override = options["static_seconds"]
         self.presence_seconds = (options["presence_seconds"]
                                  or disposal_cv.PRESENCE_RECHECK_SECONDS)
+        self.presence_override = options["presence_seconds"]
         self.trim = trimming.Trim(options["start"], options["end"])
         try:
             self.clock_start = vclock.parse_clock(options.get("clock"))
@@ -255,11 +324,13 @@ class Command(BaseCommand):
         self._options = options
         self.stride = max(1, options["stride"])
 
-        self.stdout.write(f"Loading zero-shot bag check ({options['model']})...")
+        backend = "TensorRT engine" if options["engine"] else "PyTorch"
+        self.stdout.write(f"Loading zero-shot bag check ({options['model']}, {backend})...")
         load_started = time.perf_counter()
         try:
             self.world = disposal_cv.load_world_model(
-                options["model"], log=lambda msg: self.stdout.write(f"  {msg}"))
+                options["model"], log=lambda msg: self.stdout.write(f"  {msg}"),
+                engine=options["engine"])
         except Exception as exc:                                    # noqa: BLE001
             # A missing/undownloadable open-vocab model is the one dependency
             # this detector cannot degrade around — stage 1 alone would alert
@@ -312,7 +383,7 @@ class Command(BaseCommand):
         if area is not None:
             self.stdout.write(self.style.SUCCESS(
                 f"Watching only the area drawn on {area_from} "
-                f"({len(area.points_norm)} points)."))
+                f"({self._describe_area(area)})."))
         detector = disposal_cv.StaticObjectDetector(
             area=area,
             # Percent in the dashboard, fractions in the CV module.
@@ -326,6 +397,8 @@ class Command(BaseCommand):
             seconds=self._cooldown_seconds(cfg),
             distance=float(cfg.disposal_cooldown_dist),
         )
+
+        self._trace_open(source, is_live, cfg, area, area_from, cooldown)
 
         self.stdout.write(self.style.SUCCESS(
             f"Watching {source} for improper disposal "
@@ -423,6 +496,10 @@ class Command(BaseCommand):
                 else:
                     now_ts = wall_now
 
+                if self.trace is not None and not self._trace_framed:
+                    self._trace_framed = True
+                    self._trace_frame(frame, detector, cooldown)
+
                 if self.trim.past_end(now_ts, is_live):
                     self.stdout.write(self.style.SUCCESS(
                         f"End of {source} ({self.trim.describe()}) — done."))
@@ -458,8 +535,18 @@ class Command(BaseCommand):
                     if not self._area_sent and detector.area is not None:
                         h, w = frame.shape[:2]
                         self.debug_pub.set_area(
-                            [(x * w, y * h) for x, y in detector.area.points_norm])
+                            [[(x * w, y * h) for x, y in poly]
+                             for poly in detector.area.polygons])
                         self._area_sent = True
+                    # Flush it now, with last frame's subject overlays, rather
+                    # than only after the stage-2 checks below: those are one
+                    # or more blocking YOLO-World calls, and the live view
+                    # otherwise shows nothing new until all of them finish --
+                    # which on a frame with several candidates due at once
+                    # is exactly what the page reports as "Waiting for the
+                    # next frame...". A commit with no fresh stash is a no-op,
+                    # so this costs nothing on every other frame.
+                    self.debug_pub.commit(now_ts)
 
                 # The owner rule needs the person boxes whether or not the
                 # ignore rule is switched on, so the pass runs either way; what
@@ -485,6 +572,7 @@ class Command(BaseCommand):
 
                 static_seconds = self._static_seconds(cfg)
                 conf = self._confidence(cfg)
+                self._trace_candidates(detector, candidates, now_ts)
 
                 # Hold open the place of every candidate that already owns a
                 # row, whether or not it was due for a check this frame. A
@@ -499,16 +587,47 @@ class Command(BaseCommand):
                         cooldown.remember(live.center, now_ts,
                                           live.alert_pk, live.alert_level)
 
+                recheck_seconds = (float(cfg.disposal_recheck_seconds)
+                                   if cfg.disposal_recheck_enabled else float("inf"))
                 for cand in detector.due_for_check(
                         now_ts, static_seconds,
-                        recheck_seconds=float(cfg.disposal_recheck_seconds),
+                        recheck_seconds=recheck_seconds,
                         owner_away_seconds=float(cfg.disposal_owner_away_seconds),
                         owner_max_hold=float(cfg.disposal_owner_max_hold)):
+                    # People still beside it: do not look at it yet. A verdict
+                    # taken now would be about the crop they are sitting in,
+                    # and a "chair 74%" rejection would end the candidate's
+                    # chances for the bottles they leave behind. No last_check
+                    # is stamped, so it is checked the moment they are gone.
+                    if self._held_by_people(cand, now_ts, cfg, detector.scale):
+                        continue
                     cand.last_check = now_ts
                     stats["checked"] += 1
 
                     verdict, (g_name, g_conf), (r_name, r_conf) = self._ask_stage2(
-                        frame, cand, detector.scale, conf)
+                        frame, cand, detector.scale, conf, kind="check")
+
+                    # Kept only by the presence hold (stage 1 no longer sees a
+                    # blob here). Was it the person themselves, standing still,
+                    # now gone? The tell is the GROUND, not the bag score: the
+                    # detector keeps re-measuring the spot against a picture of
+                    # it from before the object arrived, so a spot that looks
+                    # like plain ground again has nothing on it, while a pile
+                    # that is really there still differs. The bag check is NOT
+                    # the test: YOLO-World scores sacks at night at 0%, and
+                    # dropping on that threw away both piles in the footage this
+                    # was written for. No reference picture means the question
+                    # cannot be asked, so nothing is dropped. See HELD_KEEP_MARGIN.
+                    if (now_ts - cand.last > detector.candidate_grace
+                            and cand.ref_patch is not None
+                            and not cand.arrival_proven
+                            and (verdict == disposal_cv.REJECTED or g_conf <= 0)):
+                        self.stdout.write(
+                            f"  #{cand.id} was held for people and is no longer "
+                            f"seen; its spot looks like bare ground again — dropped.")
+                        if cand in detector.candidates:
+                            detector.candidates.remove(cand)
+                        continue
 
                     if verdict == disposal_cv.REJECTED:
                         cand.rejected, cand.weak, cand.confirmed = True, False, False
@@ -551,10 +670,12 @@ class Command(BaseCommand):
                         cand.weak, cand.rejected, cand.confirmed = True, False, False
                         cand.label, cand.score = g_name, g_conf
                         stats["weak"] += 1
+                        recheck_note = (f"rechecking in {cfg.disposal_recheck_seconds}s"
+                                        if cfg.disposal_recheck_enabled
+                                        else "not rechecking (disabled)")
                         self.stdout.write(
                             f"  {g_name} leads at {g_conf:.0%} but the floor is "
-                            f"{conf:.0%} — no object cue, rechecking in "
-                            f"{cfg.disposal_recheck_seconds}s.")
+                            f"{conf:.0%} — no object cue, {recheck_note}.")
                         # An object that ALREADY has a row has to be told its
                         # evidence weakened; one that never had a row stays
                         # unwritten. _alert makes that split.
@@ -574,25 +695,39 @@ class Command(BaseCommand):
                 # background models have absorbed — the rubbish has not moved,
                 # stage 1 simply cannot see it any more — so their presence is
                 # decided here, on appearance, for as long as the pin lasts.
-                for cand in detector.due_for_presence(now_ts, self.presence_seconds):
+                presence_interval = self._presence_seconds(cfg)
+                for cand in detector.due_for_presence(now_ts, presence_interval):
                     first_look = cand.last_presence_check is None
                     verdict, (g_name, g_conf), (r_name, r_conf) = self._ask_stage2(
-                        frame, cand, detector.scale, conf)
-                    if verdict != disposal_cv.REJECTED:
+                        frame, cand, detector.scale, conf, kind="presence")
+                    present = verdict != disposal_cv.REJECTED
+                    # A pin taken on an object that was never judged is released
+                    # on a look that reads no garbage at all, and writes nothing
+                    # while it is: noise (a headlight patch, a shadow) must not
+                    # leave Monitoring rows behind. See PIN_UNJUDGED_MIN_STILL.
+                    if (present and cand.pin_unjudged
+                            and cand.peak_garbage <= 0.0 and g_conf <= 0.0):
+                        present = False
+                    if present:
                         cand.weak = verdict == disposal_cv.WEAK
                         cand.label, cand.score = g_name, g_conf
                         cand.confirmed = verdict == disposal_cv.CONFIRMED
                         cand.confirm_count += 1
 
                     if first_look:
+                        self._tr("lost", cand=cand.id, still=round(cand.still_for(now_ts), 1))
                         stats["pinned"] += 1
+                        presence_note = (f"every {presence_interval:.0f}s"
+                                         if math.isfinite(presence_interval)
+                                         else "once, then not again (disabled)")
                         self.stdout.write(
                             f"  stage 1 lost the blob for #{cand.id} after "
                             f"{cand.still_for(now_ts):.0f}s still — holding it on "
-                            f"the bag check every {self.presence_seconds:.0f}s.")
+                            f"the bag check {presence_note}.")
 
-                    if not detector.record_presence(
-                            cand, verdict != disposal_cv.REJECTED, now_ts):
+                    if not detector.record_presence(cand, present, now_ts):
+                        self._tr("gone", cand=cand.id, reads=r_name or "nothing",
+                                 still=round(cand.still_for(now_ts), 1))
                         stats["released"] += 1
                         self.stdout.write(
                             f"  #{cand.id} is gone "
@@ -613,7 +748,11 @@ class Command(BaseCommand):
                     # scored detectors let a status fall. _alert is a no-op
                     # when nothing changed, so this costs one comparison per
                     # presence check.
-                    if cand.confirmed or cand.weak:
+                    # Only on a look that did NOT reject it. A rejected look ("car
+                    # 66%") leaves the candidate's earlier confirmed/weak flags
+                    # untouched, and sending those stale flags to _alert filed an
+                    # alert on the very look that called the object a car.
+                    if present and (cand.confirmed or cand.weak):
                         if self._alert(cand, detector, frame, g_name, g_conf,
                                        now_ts, cfg, cooldown, stats):
                             n_alerts += 1
@@ -625,9 +764,9 @@ class Command(BaseCommand):
                 inside, _window, _when = self._in_collection_window(now_ts, cfg)
                 if not inside:
                     for cand in detector.due_for_window_recheck(
-                            now_ts, self.presence_seconds):
+                            now_ts, presence_interval):
                         verdict, (g_name, g_conf), _r = self._ask_stage2(
-                            frame, cand, detector.scale, conf)
+                            frame, cand, detector.scale, conf, kind="window")
                         present = verdict != disposal_cv.REJECTED
                         if present:
                             cand.weak = verdict == disposal_cv.WEAK
@@ -648,6 +787,8 @@ class Command(BaseCommand):
                 self._publish_view(detector, candidates, now_ts, static_seconds,
                                    float(cfg.disposal_owner_away_seconds),
                                    float(cfg.disposal_owner_max_hold), conf, cfg)
+                if self.trace is not None and self.trace.snapshot_due(now_ts):
+                    self._trace_snapshot(detector, candidates, now_ts, cooldown, cfg)
 
                 if debug:
                     if self._show(window, detector, candidates, now_ts, show_mask):
@@ -655,8 +796,13 @@ class Command(BaseCommand):
         except KeyboardInterrupt:
             self.stdout.write("\nStopped.")
         finally:
+            self._trace_close(stats)
             if not self.dry_run:
                 self._drain_pending(self._video_pos_sec or time.time(), final=True)
+                # Live clips are encoded on the background writer; a run that
+                # stops must not exit with an alert's evidence still queued.
+                if self._clips_async():
+                    _incidents.flush_clip_jobs()
             if hasattr(reader, "stop"):
                 reader.stop()
             else:
@@ -722,9 +868,11 @@ class Command(BaseCommand):
         guessed from a screenshot. The detector can simply say.
         """
         avoid = self._movers or []
-        wide = disposal_cv.crop_rect_full_res(frame.shape, cand.box, scale)
+        pad = disposal_cv.STAGE2_CROP_PAD
+        wide = disposal_cv.crop_rect_full_res(frame.shape, cand.box, scale,
+                                              pad_frac=pad)
         tight = disposal_cv.crop_rect_full_res(frame.shape, cand.box, scale,
-                                               avoid=avoid)
+                                               pad_frac=pad, avoid=avoid)
         box = tuple(int(v / scale) for v in cand.box)
         trimmed = "unchanged" if tight == wide else f"trimmed from {wide}"
         # The arrival numbers ride along because they now decide which reject
@@ -737,7 +885,7 @@ class Command(BaseCommand):
                 f"avoid={len(avoid)} box(es) · {arrival} · "
                 f"owner={'yes' if cand.had_owner else 'no'}")
 
-    def _ask_stage2(self, frame, cand, scale, conf):
+    def _ask_stage2(self, frame, cand, scale, conf, kind="check"):
         """One zero-shot pass on this candidate's crop.
 
         (verdict, (garbage_label, score), (reject_label, score)). Shared by the
@@ -750,8 +898,15 @@ class Command(BaseCommand):
         # them. Reported twice from footage: rubbish with bystanders a metre
         # away came back "person 88%" and could never fire the object cue.
         # Same boxes stage 1 already has -- no extra inference. See shrink_away.
-        crop = disposal_cv.crop_full_res(frame, cand.box, scale,
-                                         avoid=self._movers)
+        x1, y1, x2, y2 = disposal_cv.crop_rect_full_res(
+            frame.shape, cand.box, scale, avoid=self._movers,
+            pad_frac=disposal_cv.STAGE2_CROP_PAD)
+        crop = frame[y1:y2, x1:x2]
+        # The candidate's own box inside that crop: only garbage found ON it
+        # counts (disposal.TARGET_MIN_OVERLAP), not garbage the padding
+        # happened to take in from beside it.
+        bx, by, bw, bh = [v / scale for v in cand.box]
+        target = (bx - x1, by - y1, bx + bw - x1, by + bh - y1)
         # What the TRAINED detector says is not here. A zero-shot "person 86%"
         # at a spot yolov8n sees no person at does not get to veto. See
         # disposal.TRUSTED_REJECTS.
@@ -767,8 +922,26 @@ class Command(BaseCommand):
         # never measured as a change. See disposal.fixture_rejects.
         absent |= disposal_cv.fixture_rejects(cand)
         _ok, best_g, best_r = disposal_cv.confirm(
-            self.world, crop, self.garbage_ids, conf, absent=absent)
-        return disposal_cv.classify(best_g, best_r, conf), best_g, best_r
+            self.world, crop, self.garbage_ids, conf, absent=absent,
+            target=target)
+        if cand.reset_evidence_if_reshaped():
+            self._tr("evidence_reset", cand=cand.id,
+                     box=[int(v / scale) for v in cand.box])
+        cand.peak_garbage = max(cand.peak_garbage, float(best_g[1]))
+        if best_g[1] >= disposal_cv.GARBAGE_EVIDENCE_FLOOR:
+            cand.garbage_looks += 1
+        verdict = disposal_cv.classify(best_g, best_r, conf)
+        if self.trace is not None:
+            self._tr("look", cand=cand.id, look=kind, verdict=str(verdict),
+                     garbage=[str(best_g[0]) if best_g[0] else None, round(float(best_g[1]), 3)],
+                     reject=[str(best_r[0]) if best_r[0] else None, round(float(best_r[1]), 3)],
+                     box=[int(v / scale) for v in cand.box],
+                     center=[round(v, 1) for v in cand.center],
+                     crop=[int(x1), int(y1), int(x2), int(y2)],
+                     ignored_classes=sorted(str(a) for a in absent),
+                     still=round(cand.still_for(self._video_pos_sec or 0.0), 1)
+                     if self._video_pos_sec is not None else None)
+        return verdict, best_g, best_r
 
     def _alert(self, cand, detector, frame, g_name, g_conf, now, cfg, cooldown,
                stats):
@@ -800,6 +973,16 @@ class Command(BaseCommand):
         """
         still = cand.still_for(now)
         away = cand.owner_away_for(now)
+        # The presence hold, applied again where a row is written: a pinned
+        # candidate reaches here from the presence loop, not the check loop.
+        # A row that already exists is left to restate itself.
+        # (A dry run never has a row, so `dry_reported` stands in for one --
+        # otherwise a candidate already announced would be re-held the moment
+        # somebody walked past, which a real run would not do.)
+        if (cand.alert_pk is None and not getattr(cand, "dry_reported", False)
+                and self._held_by_people(cand, now, cfg, detector.scale)):
+            self._tr("gate", cand=cand.id, out="held_by_people")
+            return False
         scored = self._score(cand, now, cfg,
                              held=self._held_by_owner(cand, now, cfg))
         level = scored.level
@@ -811,6 +994,9 @@ class Command(BaseCommand):
         # watchlist floor instead; `peak_level` is what keeps it listed.
         if level == scoring.NONE:
             if cand.alert_pk is None and cooldown.alert_at(cand.center, now) is None:
+                self._tr("gate", cand=cand.id, out="no_gate_cue",
+                         garbage=[str(g_name), round(float(g_conf), 3)],
+                         cues=self._trace_cues(scored))
                 return False
             level = scoring.MONITORING
 
@@ -819,11 +1005,34 @@ class Command(BaseCommand):
         # the background models absorb it and raises a fresh id for the same
         # bag; adopting the row that place holds is what stops one bag becoming
         # a string of violations down the shift.
+        #
+        # But only when that row's ORIGINAL candidate is actually gone. Two
+        # separate piles dropped close enough together (within
+        # cooldown.distance) are two live Candidate objects at once, each with
+        # its own box and its own bag-check verdict — and without this check,
+        # whichever one is asked second would silently steal the first one's
+        # row and overwrite its evidence with a DIFFERENT object's crop, even
+        # though the first candidate is still right there being tracked. A
+        # candidate that is unlucky enough to score weakly stays unwritten
+        # (the ordinary no-gate-cue path below), rather than reusing a
+        # neighbour's alert to say something about the wrong pile.
         if cand.alert_pk is None:
             taken = cooldown.alert_at(cand.center, now)
             if taken is not None:
-                cand.alert_pk, cand.alert_level = taken
-                stats["adopted"] += 1
+                owning_pk = taken[0]
+                held_by_another = any(
+                    other is not cand and other.alert_pk == owning_pk
+                    for other in getattr(detector, "candidates", ()))
+                if not held_by_another:
+                    cand.alert_pk, cand.alert_level = taken
+                    stats["adopted"] += 1
+                    self._tr("gate", cand=cand.id, out="adopted",
+                             alert=self._code(owning_pk))
+                else:
+                    self._tr("gate", cand=cand.id, out="row_owner_still_live",
+                             alert=self._code(owning_pk),
+                             owner_cand=[o.id for o in getattr(detector, "candidates", ())
+                                         if o is not cand and o.alert_pk == owning_pk])
 
         # Inside the collection window the verdict is stored, not announced.
         # Decided AFTER the row is adopted because the rule applies to a row
@@ -838,16 +1047,37 @@ class Command(BaseCommand):
         if cand.alert_pk is not None:
             cooldown.remember(cand.center, now, cand.alert_pk, level)
             changed = self._restate_alert(cand, detector, frame, g_name, g_conf,
-                                          still, description, level, stats, scored)
+                                          still, description, level, stats, scored,
+                                          cfg=cfg)
             cand.note_level(level, now)
             return changed
 
         # Reported, with no row to adopt: a dry run.
         if cooldown.blocks(cand.center, now):
+            if self.dry_run:
+                before = cooldown.rise(cand.center, now, level, scoring.LEVEL_ORDER)
+                if before is not None:
+                    stats["rose"] = stats.get("rose", 0) + 1
+                    self.stdout.write(self.style.SUCCESS(
+                        f"ALERT suppressed (dry run) [disposal] "
+                        f"{scoring.label_of(level)} · RISE from "
+                        f"{scoring.label_of(before)} · {g_name} {g_conf:.0%} "
+                        f"after {still:.0f}s still "
+                        f"| t={now:.0f} box={self._box_full(cand, detector)}"))
+                    return True
             stats["cooldown"] += 1
             self.stdout.write(
                 f"  {g_name} reads as {scoring.label_of(level)} but this spot "
                 f"has already been reported — no alert.")
+            # The line above says THAT it was refused; this says by WHICH place,
+            # how far away it was, and what that place's alert is.
+            self._tr("gate", cand=cand.id, out="refused",
+                     level=scoring.label_of(level),
+                     garbage=[str(g_name), round(float(g_conf), 3)],
+                     center=[round(v, 1) for v in cand.center],
+                     limit=cooldown.distance,
+                     places=self._places_near(cooldown, cand.center, now),
+                     cues=self._trace_cues(scored))
             return False
 
         if level == scoring.MONITORING:
@@ -863,23 +1093,227 @@ class Command(BaseCommand):
         evidence = self._annotate(frame, cand, detector.scale, g_name, g_conf, still)
         alert = self._create_alert(
             g_conf, g_name, evidence, description, now=now,
-            cand=cand, scale=detector.scale, cfg=cfg, level=level, scored=scored)
+            cand=cand, scale=detector.scale, cfg=cfg, level=level, scored=scored,
+            raw_frame=frame)
         if alert is not None:
             cand.alert_pk, cand.alert_level = alert.pk, level
             cand.note_level(level, now)
+        else:
+            cand.dry_reported = True
         # Claimed AFTER the row exists, so the place carries the pk a later
         # candidate for this same bag will adopt. A dry run claims the place
         # with no pk, which blocks rather than adopts — the nearest a run that
         # writes nothing can get to the real behaviour.
         cooldown.remember(cand.center, now,
                           alert.pk if alert is not None else None, level)
+        if alert is not None:
+            self._trace_codes[alert.pk] = alert.code
+        self._tr("created", cand=cand.id, alert=alert.code if alert else None,
+                 level=scoring.label_of(level),
+                 garbage=[str(g_name), round(float(g_conf), 3)],
+                 box=list(self._box_full(cand, detector)),
+                 center=[round(v, 1) for v in cand.center],
+                 places_near=self._places_near(cooldown, cand.center, now),
+                 cues=self._trace_cues(scored))
         prefix = "ALERT created" if alert else "ALERT suppressed (dry run)"
         self.stdout.write(self.style.SUCCESS(
             f"{prefix} [disposal] {scoring.label_of(level)} · {g_name} "
             f"{g_conf:.0%} after {still:.0f}s still"
             + (f" — {alert.code}" if alert else "")
+            + f" | t={now:.0f} box={self._box_full(cand, detector)}"
         ))
         return True
+
+    # ---- run trace (flight recorder) ---------------------------------------
+    #
+    # Everything below only OBSERVES. It reads detector state and writes a line;
+    # it never changes a candidate, a place or a decision, and `_tr` swallows
+    # every error so a diagnostic can never cost a run its alerts.
+
+    def _tr(self, kind, t=None, **data):
+        trace = self.trace
+        if trace is None or not trace.ok:
+            return
+        try:
+            trace.event(self._video_pos_sec if t is None else t, kind, **data)
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    def _code(self, pk):
+        """ALT-xxxx for an alert pk, cached; the pk itself if the lookup fails."""
+        if pk is None:
+            return None
+        if pk not in self._trace_codes:
+            try:
+                self._trace_codes[pk] = Alert.objects.filter(pk=pk).values_list(
+                    "code", flat=True).first() or pk
+            except Exception:                                   # noqa: BLE001
+                return pk
+        return self._trace_codes[pk]
+
+    @staticmethod
+    def _trace_cues(scored):
+        try:
+            return scored.as_dict()
+        except Exception:                                       # noqa: BLE001
+            return None
+
+    def _places_near(self, cooldown, center, now, limit=6):
+        """The open places closest to `center`, with the distance to each.
+
+        `blocks` marks the ones inside the cooldown distance -- the ones that
+        refuse a new alert here. Distances are in the detector's 960-wide
+        working frame, the space `disposal_cooldown_dist` is measured in.
+        """
+        rows = []
+        try:
+            for place in getattr(cooldown, "_places", ()):
+                idle = now - place["at"]
+                if idle >= cooldown.seconds:
+                    continue
+                px, py = place["center"]
+                dist = float(math.hypot(center[0] - px, center[1] - py))
+                rows.append({"alert": self._code(place.get("alert_pk")),
+                             "level": place.get("level"),
+                             "at": [round(px, 1), round(py, 1)],
+                             "dist": round(dist, 1), "idle": round(idle, 1),
+                             "blocks": dist < cooldown.distance})
+            rows.sort(key=lambda r: r["dist"])
+        except Exception:                                       # noqa: BLE001
+            pass
+        return rows[:limit]
+
+    def _trace_open(self, source, is_live, cfg, area, area_from, cooldown):
+        """Start the recorder for an uploaded clip. Live cameras are never traced."""
+        self.trace = None
+        if is_live or os.environ.get("RUN_TRACE", "1").strip() == "0":
+            return
+        try:
+            directory = Path(os.environ.get("RUN_TRACE_DIR")
+                             or (Path(settings.BASE_DIR) / "run_traces"))
+            trace = run_trace.RunTrace(directory, source)
+            if not trace.ok:
+                return
+            job = None
+            try:
+                from core.models import DetectionJob
+                row = DetectionJob.objects.filter(source_path=source).order_by("-id").first()
+                job = row.id if row else None
+            except Exception:                                   # noqa: BLE001
+                pass
+            plain = (str, int, float, bool, type(None))
+            trace.event(
+                0, "run_start", source=str(source), job=job,
+                camera=self.camera.code, dry_run=bool(self.dry_run),
+                debug_dir=os.environ.get("LOOKOUT_DEBUG_DIR"),
+                options={k: v for k, v in self._options.items() if isinstance(v, plain)},
+                settings={f.name: getattr(cfg, f.name) for f in cfg._meta.fields
+                          if f.name.startswith("disposal")},
+                zone={"from": area_from,
+                      "polygons_norm": ([[list(pt) for pt in poly] for poly in area.polygons]
+                                        if area is not None else None)},
+                camera_edges=self.camera.edges,
+                camera_edges_size=[self.camera.edges_width, self.camera.edges_height],
+                cooldown={"seconds": cooldown.seconds, "distance": cooldown.distance,
+                          "proc_width": disposal_cv.PROC_WIDTH})
+            self.trace = trace
+        except Exception:                                       # noqa: BLE001
+            self.trace = None
+
+    def _trace_frame(self, frame, detector, cooldown):
+        """Once, on the first frame: the real frame size and the zone in pixels."""
+        try:
+            h, w = frame.shape[:2]
+            polys = None
+            if detector.area is not None:
+                polys = [[[round(x * w), round(y * h)] for x, y in poly]
+                         for poly in detector.area.polygons]
+            self._tr("frame", width=int(w), height=int(h), scale=round(detector.scale, 5),
+                     zone_px=polys,
+                     cooldown_limit_full_px=round(cooldown.distance / detector.scale, 1))
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    def _cand_row(self, cand, detector, now, cfg=None):
+        row = {"id": cand.id,
+               "box": [int(v / detector.scale) for v in cand.box],
+               "center": [round(v, 1) for v in cand.center],
+               "still": round(cand.still_for(now), 1),
+               "label": getattr(cand, "label", None),
+               "score": round(float(getattr(cand, "score", 0.0) or 0.0), 3),
+               "rejected": bool(cand.rejected), "weak": bool(cand.weak),
+               "confirmed": bool(cand.confirmed),
+               "pinned": bool(getattr(cand, "pinned", False)),
+               "alert": self._code(cand.alert_pk),
+               "level": cand.alert_level if cand.alert_pk is not None else None,
+               "looks": int(getattr(cand, "confirm_count", 0) or 0)}
+        try:
+            away = cand.owner_away_for(now)
+            row["owner_away"] = None if away is None else round(float(away), 1)
+        except Exception:                                       # noqa: BLE001
+            pass
+        if cfg is not None and cand.last_check is not None and not cand.rejected:
+            try:
+                scored = self._score(
+                    cand, now, cfg,
+                    held=cand.held_by_owner(
+                        now, float(cfg.disposal_owner_away_seconds),
+                        float(cfg.disposal_owner_max_hold)))
+                row["status"] = scoring.label_of(
+                    scoring.MONITORING if scored.level == scoring.NONE else scored.level)
+                row["pct"] = int(round(scored.score * 100))
+            except Exception:                                   # noqa: BLE001
+                pass
+        return row
+
+    def _trace_candidates(self, detector, candidates, now):
+        """cand_new / cand_gone, so an id's whole life is on the record."""
+        if self.trace is None:
+            return
+        try:
+            live = {c.id: c for c in candidates}
+            for cid, cand in live.items():
+                if cid not in self._trace_ids:
+                    self._trace_ids[cid] = now
+                    self._tr("cand_new", t=now, **self._cand_row(cand, detector, now))
+            for cid in [i for i in self._trace_ids if i not in live]:
+                born = self._trace_ids.pop(cid)
+                self._tr("cand_gone", t=now, cand=cid, lived=round(now - born, 1))
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    def _trace_snapshot(self, detector, candidates, now, cooldown, cfg):
+        """Everything the debug panel shows, plus the open places, every few seconds."""
+        try:
+            self._tr("snapshot", t=now,
+                     cands=[self._cand_row(c, detector, now, cfg) for c in candidates],
+                     places=[{"alert": self._code(p.get("alert_pk")), "level": p.get("level"),
+                              "at": [round(p["center"][0], 1), round(p["center"][1], 1)],
+                              "idle": round(now - p["at"], 1)}
+                             for p in getattr(cooldown, "_places", ())
+                             if now - p["at"] < cooldown.seconds])
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    def _trace_close(self, stats):
+        trace = self.trace
+        if trace is None:
+            return
+        self.trace = None
+        try:
+            trace.close(stats={k: v for k, v in stats.items()
+                               if isinstance(v, (int, float))},
+                        ended_at=self._video_pos_sec)
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _box_full(cand, detector):
+        """The candidate's (x, y, w, h) in full-resolution pixels, for the log.
+
+        So a run can be checked against the footage: an alert whose box is not
+        on the rubbish is a wrong alert even when the count is right."""
+        return tuple(int(v / detector.scale) for v in cand.box)
 
     # ---- waste-collection window -------------------------------------------
 
@@ -937,8 +1371,13 @@ class Command(BaseCommand):
         if inside and (cand.alert_pk is None or cand.alert_level == scoring.MONITORING):
             cand.window_held = True
             cand.window_misses = 0
-            cand.hold_until = (now + window.seconds_until_close(when)
-                               + 2 * self.presence_seconds)
+            # A margin, not the operative recheck cadence, so this stays
+            # finite even with presence rechecking switched off below --
+            # otherwise a disabled recheck would hold a window candidate
+            # forever instead of merely not re-polling it.
+            margin = (self.presence_override if self.presence_override is not None
+                     else float(cfg.disposal_presence_recheck_seconds))
+            cand.hold_until = now + window.seconds_until_close(when) + 2 * margin
             return scoring.MONITORING, window.label()
         if cand.window_held and not inside:
             cand.window_held = False
@@ -948,7 +1387,7 @@ class Command(BaseCommand):
         return level, None
 
     def _restate_alert(self, cand, detector, frame, g_name, g_conf, still,
-                       description, level, stats, scored=None):
+                       description, level, stats, scored=None, cfg=None):
         """Bring this candidate's existing row up to the latest verdict.
 
         True only when something actually moved, so the caller can keep
@@ -969,27 +1408,57 @@ class Command(BaseCommand):
             return False
         was = scoring.label_of(cand.alert_level)
         rose = scoring.LEVEL_ORDER[level] > scoring.LEVEL_ORDER[cand.alert_level]
-        fields = {"level": level, "confidence": g_conf,
-                  "object_confidence": g_conf, "description": description,
-                  "suspect": str(g_name), "last_seen_at": timezone.now()}
+        row = Alert.objects.filter(pk=cand.alert_pk).values("cues", "peak_level").first() or {}
+        stored_peak = row.get("peak_level") or cand.alert_level
+        # A NEW PEAK is the first time this row reaches this status. Only that look
+        # earns a new confidence, label, photo and crop. Everything else -- a
+        # lowering to a weaker look, or a second rise back to a status the row
+        # already reached -- moves the live status only. Without this, a bag that
+        # read 40% and was filed as Possible showed "0%" on its card after one
+        # later look found nothing, and its photo and "what was shown" crop were
+        # swapped for whatever the frame looked like at the second rise (for
+        # example after somebody added a second bag beside it).
+        new_peak = (scoring.LEVEL_ORDER[level]
+                    > scoring.LEVEL_ORDER.get(stored_peak, -1))
+        fields = {"level": level, "description": description,
+                  "last_seen_at": timezone.now()}
+        if new_peak:
+            fields.update({"confidence": g_conf, "object_confidence": g_conf,
+                           "suspect": str(g_name), "peak_level": level})
         if scored is not None:
             # The breakdown has to move WITH the status, or the card shows a
             # Likely badge over the cue list that only justified a Possible.
-            row = Alert.objects.filter(pk=cand.alert_pk).values("cues").first() or {}
             fields["cues"] = {**(row.get("cues") or {}), **scored.as_dict()}
-        if rose:
-            fields["peak_level"] = level
+        if new_peak:
             # Re-shoot the still, because its caption carries the score: a card
             # badged Likely over a photo captioned with the weak percentage
             # that opened it reads as a system contradicting itself. The CLIPS
-            # are left alone on purpose — they are anchored to the drop, which
+            # are left alone on purpose -- they are anchored to the drop, which
             # is the moment worth watching and has not changed.
-            image_url = self._save_still(
-                self._annotate(frame, cand, detector.scale, g_name, g_conf, still),
-                g_name)
+            annotated = self._annotate(frame, cand, detector.scale, g_name, g_conf, still)
+            image_url = self._save_still(annotated, g_name)
             if image_url:
                 fields["image_url"] = image_url
+            # Same reasoning: the crop beside the Object confidence card has
+            # to track whichever verdict earned the new badge, not the one
+            # that opened the row.
+            if cfg is None or cfg.disposal_object_crop_enabled:
+                object_crop_image_url = self._save_object_crop(
+                    frame, cand, detector.scale, str(g_name).replace(" ", "_"))
+                if object_crop_image_url:
+                    fields["object_crop_image_url"] = object_crop_image_url
+        stale = []
+        if new_peak:
+            # A DIFFERENT object may have taken this row over: its still and crop
+            # were just re-shot, so its clips and suspect have to follow, or the
+            # card shows one event over footage of another.
+            extra, stale = self._takeover_evidence(cand, annotated, g_name, detector, cfg)
+            fields.update(extra)
         Alert.objects.filter(pk=cand.alert_pk).update(**fields)
+        self._discard_media(cand.alert_pk, stale)
+        self._tr("restate", cand=cand.id, alert=self._code(cand.alert_pk),
+                 was=was, now=scoring.label_of(level), new_peak=bool(new_peak),
+                 garbage=[str(g_name), round(float(g_conf), 3)])
         timeline.add(cand.alert_pk, "status", scoring.label_of(level))
         cand.alert_level = level
         # Counted as an upgrade, NOT as another filing: `confirmed` and
@@ -1002,6 +1471,94 @@ class Command(BaseCommand):
             f"{scoring.label_of(level)} · {g_name} {g_conf:.0%}"))
         return True
 
+    def _takeover_evidence(self, cand, annotated, g_name, detector, cfg):
+        """Rebuild a row's clips and suspect when a DIFFERENT object took it over.
+
+        One row per place means a later object can raise a row filed minutes
+        earlier for something else (a passer-by's bag, a blob that read 0%). Its
+        still and crop are re-shot on that rise, but the clips stayed anchored to
+        the first object's drop -- a card whose picture was taken at 5:35 over a
+        clip that ends at 5:29. (Seen on ALT-1148 / ALT-1151.)
+
+        Rebuilt whenever this rise happens AFTER the row's raw clip ended, so the
+        old clip cannot be showing the moment the new picture was taken. NOT
+        decided by candidate id: stage 1 matches a new object landing beside an
+        old blob to that blob's id, so "same candidate" does not mean "same
+        object" (ALT-1157: the third pile arrived on a blob filed 2.5 minutes
+        earlier). The new clip runs from the drop (or at most
+        TAKEOVER_LOOKBACK_SECONDS before this moment, whichever is later) to the
+        usual post-roll.
+
+        Uploaded clips only: the raw clip is re-cut from the source file. A live
+        run keeps its existing behaviour. Returns (fields, replaced media urls).
+        """
+        info = self._row_clip.get(cand.alert_pk)
+        pos = self._video_pos_sec
+        if (info is None or self._source_path is None or pos is None or self.dry_run
+                or pos <= info["end"]):
+            return {}, []
+        old = Alert.objects.filter(pk=cand.alert_pk).values(
+            "video_url", "raw_video_url", "suspect_image_url").first() or {}
+        ts_label = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        tag = str(g_name).replace(" ", "_")
+        fields, stale = {}, []
+
+        raw_name = f"{ts_label}_disposal_{tag}_raw.mp4"
+        start = max(0.0, cand.first - RAW_CLIP_PRE_DROP_SECONDS,
+                    pos - TAKEOVER_LOOKBACK_SECONDS)
+        duration = (pos - start) + recognition.RAW_CLIP_POST_SECONDS
+        if recognition.cut_raw_clip(self._source_path, start, duration,
+                                    self.violations_dir / raw_name):
+            fields["raw_video_url"] = violation_media_path(raw_name)
+            fields["clip_offset"] = pos - start
+            stale.append(old.get("raw_video_url"))
+
+        if self.clip is not None:
+            video_name = f"{ts_label}_disposal_{tag}.mp4"
+            self.clip.add(annotated, pos)
+            if self.clip.save(self.violations_dir / video_name, mark_at=pos):
+                fields["video_url"] = violation_media_path(video_name)
+                fields["annotated_offset"] = self.clip.mark_offset
+                stale.append(old.get("video_url"))
+                if getattr(self, "pending", None) is not None:
+                    self.pending.schedule(cand.alert_pk, self.clip,
+                                          self.violations_dir / video_name, pos,
+                                          recognition.RAW_CLIP_POST_SECONDS)
+
+        suspect_url, suspect_status = self._save_suspect(
+            cand, detector.scale, ts_label, tag, cfg)
+        if suspect_url:
+            fields["suspect_image_url"] = suspect_url
+            fields["suspect_status"] = suspect_status
+            stale.append(old.get("suspect_image_url"))
+        fields["footage_offset"] = pos
+        away = cand.owner_away_for(pos)
+        if away is not None:
+            fields["owner_left_at"] = timezone.now() - datetime.timedelta(seconds=away)
+
+        self._row_clip[cand.alert_pk] = {
+            "cand": cand.id, "end": pos + recognition.RAW_CLIP_POST_SECONDS}
+        self.stdout.write(self.style.SUCCESS(
+            f"  evidence rebuilt for {self._code(cand.alert_pk)}: raised by #{cand.id} "
+            f"after the row's clip (filed by #{info['cand']}) had ended."))
+        self._tr("reclip", cand=cand.id, alert=self._code(cand.alert_pk),
+                 was_cand=info["cand"], raw_start=round(start, 1))
+        return fields, [u for u in stale if u]
+
+    def _discard_media(self, alert_pk, urls):
+        """Delete replaced evidence files -- only ones no other alert points at."""
+        for url in urls:
+            try:
+                if (Alert.objects.exclude(pk=alert_pk).filter(video_url=url).exists()
+                        or Alert.objects.exclude(pk=alert_pk).filter(raw_video_url=url).exists()
+                        or Alert.objects.exclude(pk=alert_pk).filter(suspect_image_url=url).exists()):
+                    continue
+                path = self.violations_dir / Path(url).name
+                if path.is_file():
+                    path.unlink()
+            except Exception:                                   # noqa: BLE001
+                pass
+
     # ---- people and vehicles to ignore -------------------------------------
 
     # One stock-yolov8n pass every this many seconds, not every frame. A person
@@ -1011,7 +1568,11 @@ class Command(BaseCommand):
     # moving fast enough for a stale box to matter is already filtered by the
     # dual-background rule.
     MOVER_CHECK_SECONDS = 0.5
-    MOVER_IMGSZ = 640
+    # The same size the drinking and smoking watchers run their person pass at
+    # (NEAR_IMGSZ: 960 on a GPU). This used to be a flat 640, and on 2560-wide
+    # night footage that lost seated, half-hidden people for 5 s at a stretch
+    # -- exactly the people the presence hold exists to wait for.
+    MOVER_IMGSZ = recognition.NEAR_IMGSZ
 
     def _mover_boxes(self, frame, now):
         """(x, y, w, h) boxes of people and vehicles, in full-res coordinates.
@@ -1046,7 +1607,11 @@ class Command(BaseCommand):
                           for x1, y1, x2, y2, *_rest in vehicles]
         self._persons = [(x1, y1, x2 - x1, y2 - y1)
                          for x1, y1, x2, y2, *_rest in persons]
-        self._movers = self._persons + [(x1, y1, x2 - x1, y2 - y1)
+        log = list(getattr(self, "_person_log", ()))
+        log.append((now, self._persons))
+        self._person_log = [(t, b) for t, b in log
+                            if now - t <= disposal_cv.PRESENCE_GRACE_SECONDS]
+        self._movers =self._persons + [(x1, y1, x2 - x1, y2 - y1)
                                         for x1, y1, x2, y2, *_rest in vehicles]
         return self._movers
 
@@ -1067,14 +1632,14 @@ class Command(BaseCommand):
         """
         requested = options.get("zone") or ""
         if not requested:
-            points = self._area_points_from_camera()
-            if points is None:
+            polygons = self._area_points_from_camera()
+            if polygons is None:
                 # Nothing saved — work one out from the footage rather than
                 # falling straight back to the whole frame, which on a 4MP
                 # image raises a flood of noise blobs from trees and sky.
                 return self._auto_area(options)
             try:
-                return disposal_cv.Area(points), f"camera {self.camera.code}"
+                return disposal_cv.Area.union(polygons), f"camera {self.camera.code}"
             except ValueError as exc:
                 self.stdout.write(self.style.WARNING(
                     f"The area saved on {self.camera.code} is unusable ({exc}); "
@@ -1088,6 +1653,10 @@ class Command(BaseCommand):
             return None, ""
         try:
             data = json.loads(path.read_text())
+            # "polygons" is several areas watched together (two sidewalks, two
+            # places the operator cares about); "points" is the one-area form.
+            if data.get("polygons"):
+                return disposal_cv.Area.union(data["polygons"]), str(path)
             return disposal_cv.Area(data["points"]), str(path)
         except (ValueError, KeyError, OSError) as exc:
             self.stdout.write(self.style.WARNING(
@@ -1160,27 +1729,28 @@ class Command(BaseCommand):
         return area, "the footage (auto-traced)"
 
     def _area_points_from_camera(self):
-        """The camera's drawn polygon as normalised (0-1) points, or None.
+        """The camera's drawn polygons as lists of normalised (0-1) points, or None.
 
-        Reads the "disposal" entry of Camera.edges (core/zones.py), falling
+        Reads EVERY "disposal" entry of Camera.edges (core/zones.py) -- an
+        operator may draw several, e.g. both pavements of one street -- falling
         back to the no-parking "zone" entry only for cameras drawn before the
         two were told apart.
         """
         stored = self.camera.edges or {}
 
-        def pick(kind):
-            return next((s for s in stored.values()
-                         if isinstance(s, dict) and s.get("type") == kind
-                         and len(s.get("points") or []) >= 3), None)
-
-        # A "disposal" area is this detector's own and wins outright. Falling
+        # "disposal" areas are this detector's own and win outright. Falling
         # back to the no-parking "zone" keeps every camera drawn before the two
         # were distinguishable working exactly as it did -- but note what that
         # fallback IS: the carriageway, which is where rubbish is least likely
         # to be left. Drawing a disposal area, or letting this trace its own
         # (padded far wider), is the better answer on any camera that has one.
-        spec = pick("disposal") or pick("zone")
-        if spec is None:
+        polygons = zones.disposal_polygons(stored)
+        if not polygons:
+            road = next((s for s in stored.values()
+                         if isinstance(s, dict) and s.get("type") == "zone"
+                         and len(s.get("points") or []) >= 3), None)
+            polygons = [road["points"]] if road else []
+        if not polygons:
             return None
         width = self.camera.edges_width
         height = self.camera.edges_height
@@ -1189,7 +1759,14 @@ class Command(BaseCommand):
                 f"{self.camera.code} has a saved area but no record of the frame size "
                 "it was drawn at, so it cannot be scaled; watching the whole frame."))
             return None
-        return [[x / width, y / height] for x, y in spec["points"]]
+        return [[[x / width, y / height] for x, y in poly] for poly in polygons]
+
+    @staticmethod
+    def _describe_area(area):
+        n = len(area.polygons)
+        if n == 1:
+            return f"{len(area.points_norm)} points"
+        return f"{n} areas, " + " + ".join(str(len(p)) for p in area.polygons) + " points"
 
     # ---- settings resolution ----------------------------------------------
     # CLI flags win over stored settings, so a calibration run doesn't need a
@@ -1223,6 +1800,11 @@ class Command(BaseCommand):
         cap, reason = None, ""
         if held:
             cap, reason = scoring.MONITORING, self.OWNER_CAP_REASON
+        elif (disposal_cv.ZERO_GARBAGE_CAP
+              and not cand.has_garbage_evidence(cand.score)):
+            # The bag check has not shown real evidence of garbage on it:
+            # watchlist only. See disposal.ZERO_GARBAGE_CAP.
+            cap, reason = scoring.MONITORING, "no garbage evidence on it"
         elif behaviour:
             cap, reason = scoring.WARNING, scoring.DISPOSAL_BEHAVIOUR_TAG
         return scoring.Score(
@@ -1236,6 +1818,38 @@ class Command(BaseCommand):
             cap=cap, cap_reason=reason,
             detail=cand.label or "")
 
+    def _held_by_people(self, cand, now, cfg, scale):
+        """Is somebody still beside this object, so nothing is filed yet?
+
+        Anyone beside it holds it, for as long as they stay (see the presence
+        hold notes in core/vision/disposal.py). People seen in the last few seconds
+        count, so one missed detection does not release it. With no person pass
+        at all (None) there is nothing to hold on and this is False.
+        """
+        if getattr(self, "_persons", None) is None:
+            return False
+        if getattr(self, "no_presence_hold", False):
+            # Hold off. Optionally skip only the look where a person's box
+            # covers the object, judged on the latest person pass.
+            if not getattr(self, "skip_covered", False):
+                return False
+            log = getattr(self, "_person_log", ())
+            if not log:
+                return False
+            box = tuple(v / scale for v in cand.box)
+            return disposal_cv.covered_by_person(box, log[-1][1])
+        margin = float(cfg.disposal_owner_radius) / scale
+        box = tuple(v / scale for v in cand.box)
+        near = max((disposal_cv.people_near(box, boxes, margin)
+                    for _t, boxes in getattr(self, "_person_log", ())), default=0)
+        if near:
+            cand.last_people_near_at = now
+        last = cand.last_people_near_at
+        away = float(cfg.disposal_owner_away_seconds)
+        if last is not None:
+            cand.keep_until = last + away + disposal_cv.HELD_KEEP_MARGIN
+        return last is not None and now - last < away
+
     def _held_by_owner(self, cand, now, cfg):
         return cand.held_by_owner(now,
                                   float(cfg.disposal_owner_away_seconds),
@@ -1245,6 +1859,22 @@ class Command(BaseCommand):
         if self.static_override is not None:
             return self.static_override
         return float(cfg.disposal_static_seconds)
+
+    def _presence_seconds(self, cfg):
+        """Interval for due_for_presence / due_for_window_recheck.
+
+        inf when the operator has switched presence rechecking off: both
+        callers' "due" tests are `now - last_check < interval`, so an infinite
+        interval lets the one check a pin always gets on arrival through and
+        then never fires again -- it does not change what a pin even means,
+        it just stops the periodic re-ask. See the field's own comment for why
+        that is bounded (pin_max_seconds still ends it).
+        """
+        if self.presence_override is not None:
+            return self.presence_override
+        if not cfg.disposal_presence_recheck_enabled:
+            return float("inf")
+        return float(cfg.disposal_presence_recheck_seconds)
 
     def _cooldown_seconds(self, cfg):
         return float(cfg.disposal_cooldown)
@@ -1442,10 +2072,10 @@ class Command(BaseCommand):
         height, width = out.shape[:2]
 
         if detector.area is not None:
-            points = np.array([[int(x * width), int(y * height)]
-                               for x, y in detector.area.points_norm],
+            polys = [np.array([[int(x * width), int(y * height)] for x, y in poly],
                               dtype=np.int32)
-            cv2.polylines(out, [points], True, self.LIVE_CONFIRMED, 2)
+                     for poly in detector.area.polygons]
+            cv2.polylines(out, polys, True, self.LIVE_CONFIRMED, 2)
 
         for cand in detector.candidates:
             if cand.rejected:
@@ -1531,6 +2161,37 @@ class Command(BaseCommand):
                 f"Could not capture a suspect crop ({exc}); recording none."))
         return "", Alert.SuspectStatus.NONE
 
+    # ---- object crop (what the zero-shot check was actually shown) --------
+
+    def _save_object_crop(self, frame, cand, scale, tag):
+        """The crop the bag check (disposal.confirm) was handed for this
+        verdict, saved as its own evidence file -- its own media URL, or ""
+        on any failure. Never raises; same reasoning as _save_suspect.
+
+        Recomputed here with the same box/scale/avoid list _ask_stage2 used,
+        rather than carried through from that call: it is one cheap slice, no
+        inference, and reproducing it beats threading an extra argument
+        through every caller just to keep a copy of a crop nobody else needs.
+        Padded with avoid=self._movers so what a reviewer sees is exactly what
+        the model judged -- bystanders trimmed off, same as the real check.
+        """
+        if cand is None or frame is None:
+            return ""
+        try:
+            crop = disposal_cv.crop_full_res(
+                frame, cand.box, scale, avoid=self._movers,
+                pad_frac=disposal_cv.STAGE2_CROP_PAD)
+        except Exception as exc:                                    # noqa: BLE001
+            self.stdout.write(self.style.WARNING(
+                f"Could not capture the object crop ({exc}); recording none."))
+            return ""
+        if crop is None or not crop.size:
+            return ""
+        ts_label = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        name = f"{ts_label}_disposal_{tag}_object.jpg"
+        cv2.imwrite(str(self.violations_dir / name), crop)
+        return violation_media_path(name)
+
     # ---- alert -------------------------------------------------------------
 
     def _save_still(self, frame, label, ts_label=None):
@@ -1545,22 +2206,48 @@ class Command(BaseCommand):
         return violation_media_path(name)
 
     def _create_alert(self, score, label, frame, description, now=None,
-                      cand=None, scale=1.0, cfg=None, level="", scored=None):
+                      cand=None, scale=1.0, cfg=None, level="", scored=None,
+                      raw_frame=None):
+        # A dry run writes NOTHING -- no row and no evidence files. This used to
+        # return only after the still, crops and both clips were on disk, so a
+        # "dry" test run of a few dozen alerts quietly wrote tens of GB into
+        # media/violations (~320 MB per alert) with no row pointing at any of it.
+        if self.dry_run:
+            return None
         ts_label = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         tag = str(label).replace(" ", "_")
         image_url = self._save_still(frame, label, ts_label)
+        # `frame` above is already the ANNOTATED evidence copy (see _alert) --
+        # the crop the model actually judged has to come from the frame
+        # before that rectangle was drawn on it, or the box's own green border
+        # would show up inside what is supposed to be a record of the raw
+        # input.
+        object_crop_image_url = (
+            self._save_object_crop(raw_frame, cand, scale, tag)
+            if cfg is None or cfg.disposal_object_crop_enabled else "")
 
         # The annotated clip is NOT saved here. ClipRecorder holds the frames
         # BEFORE now, so saving at this moment yields a clip ending on the
         # detection -- the approach, then nothing. It is scheduled below
         # instead, once the row exists to attach it to.
         video_name = f"{ts_label}_disposal_{tag}.mp4"
+        # LIVE: the clips are encoded on the background clip writer (see
+        # _clips_async) and land on the row a few seconds after it exists.
+        # Measured on the camera's 2560x1440 feed, encoding them here took
+        # 20-36 s per new alert -- the detector watched nothing for that long
+        # (the page's "Waiting for the next frame..."), and the row, and so the
+        # dashboard alert, waited behind the encode. A file run keeps the
+        # synchronous path below: nothing is missed while it encodes.
+        live_async = self._clips_async()
         # Saved BEFORE the row is written, so an alert never exists without
         # its annotated clip. Saved again later, centred on the detection —
         # see watch_parking._schedule_clip for why both.
         video_url = ""
         annotated_offset = None
-        if self.clip is not None:
+        if self.clip is not None and live_async:
+            fired_at = now if now is not None else time.time()
+            self.clip.add(frame, fired_at)
+        elif self.clip is not None:
             fired_at = now if now is not None else time.time()
             self.clip.add(frame, fired_at)
             if self.clip.save(self.violations_dir / video_name, mark_at=fired_at):
@@ -1595,6 +2282,8 @@ class Command(BaseCommand):
                 # anchored to the DROP rather than to a fixed lead-in, so this
                 # is usually well past RAW_CLIP_PRE_SECONDS.
                 clip_offset = self._video_pos_sec - start
+        elif live_async:
+            cut_ok = False          # written by the clip writer, below
         elif self._raw_buffer is not None:
             # A live source has no seekable file to reach back into, so this
             # saves whatever the rolling buffer still holds — which on a long
@@ -1649,6 +2338,7 @@ class Command(BaseCommand):
             # has no cited cue table to sum, so it shows no score breakdown,
             # exactly like parking.
             object_confidence=score,
+            object_crop_image_url=object_crop_image_url,
             description=description,
             image_url=image_url,
             video_url=video_url,
@@ -1657,14 +2347,88 @@ class Command(BaseCommand):
             annotated_offset=annotated_offset,
             suspect=str(label),
         )
+        if cand is not None and self._source_path is not None \
+                and self._video_pos_sec is not None:
+            self._row_clip[alert.pk] = {
+                "cand": cand.id,
+                "end": self._video_pos_sec + recognition.RAW_CLIP_POST_SECONDS}
         # Filled in by _drain_pending once the post-roll has played. A raw clip
         # cut from a FILE already covers both sides of the detection, so it is
         # written above and only the annotated one waits.
+        if live_async:
+            self._queue_alert_clips(alert.pk, video_name, raw_name,
+                                    now if now is not None else time.time())
         # The clip is already written (above); this only queues the centred
         # replacement. Losing it costs centring, never the evidence.
         if self.clip is not None and self.pending is not None:
             self.pending.schedule(
-                alert.pk, self.clip, self.violations_dir / video_name,
+                alert.pk,
+                _AsyncClipSave(self, alert.pk) if live_async else self.clip,
+                self.violations_dir / video_name,
                 now if now is not None else time.time(),
                 recognition.RAW_CLIP_POST_SECONDS)
         return alert
+
+    # ---- background clip writing (live only) --------------------------------
+
+    def _clips_async(self):
+        """True when evidence clips go to the background clip writer: a LIVE
+        run that writes rows and has a buffer. Same rule the merged detectors
+        use (_incidents.IncidentMixin._clips_async)."""
+        return (self._source_path is None and not self.dry_run
+                and self.clip is not None)
+
+    def _queue_alert_clips(self, alert_pk, video_name, raw_name, fired_at):
+        """Snapshot both buffers NOW and queue the encode of the alert-time
+        annotated clip and the raw clip; the worker puts each URL on the row
+        when its file exists. Exactly what the synchronous path wrote, moved
+        off the detection thread."""
+        csnap = self.clip.snapshot()
+        rsnap = self._raw_buffer.snapshot() if self._raw_buffer is not None else None
+        out_dir, stdout, style = self.violations_dir, self.stdout, self.style
+
+        def run():
+            if csnap.save(out_dir / video_name, mark_at=fired_at):
+                fields = {"video_url": violation_media_path(video_name)}
+                if csnap.mark_offset is not None:
+                    fields["annotated_offset"] = csnap.mark_offset
+                Alert.objects.filter(pk=alert_pk).update(**fields)
+            if rsnap is not None and rsnap.save(out_dir / raw_name):
+                Alert.objects.filter(pk=alert_pk).update(
+                    raw_video_url=violation_media_path(raw_name))
+            stdout.write(style.SUCCESS(f"  clips written for alert #{alert_pk}"))
+
+        _incidents.enqueue_clip(f"disposal-{alert_pk}", run)
+
+
+class _AsyncClipSave:
+    """Stands in for the ClipRecorder in PendingClips on a LIVE run.
+
+    When the post-roll is due, PendingClips calls save(); this snapshots the
+    buffer at that moment -- the same frames the synchronous save would have
+    written -- and queues the encode instead of doing it on the detection
+    thread. Returns False so _drain_pending writes nothing itself; the worker
+    puts the URL and offsets on the row, with the same fields _drain_pending
+    would have."""
+
+    def __init__(self, command, alert_pk):
+        self.command = command
+        self.alert_pk = alert_pk
+        self.mark_offset = None
+
+    def save(self, path, mark_at=None):
+        snap = self.command.clip.snapshot()
+        alert_pk = self.alert_pk
+
+        def run():
+            if not snap.save(path, mark_at=mark_at):
+                return
+            fields = {"video_url": violation_media_path(path.name)}
+            if snap.mark_offset is not None:
+                # Live: the raw clip shares this offset -- see _drain_pending.
+                fields["annotated_offset"] = snap.mark_offset
+                fields["clip_offset"] = snap.mark_offset
+            Alert.objects.filter(pk=alert_pk).update(**fields)
+
+        _incidents.enqueue_clip(f"disposal-{alert_pk}-centred", run)
+        return False

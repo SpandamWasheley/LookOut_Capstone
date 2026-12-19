@@ -37,6 +37,7 @@ def _pretty(name):
 class DebugPublisher:
     def __init__(self, directory, interval=FRAME_INTERVAL, companion=False):
         self._area = None      # a fixed region to draw; see set_area
+        self._areas = None     # every region (disposal may have several)
         self.dir = directory
         self.interval = interval
         # companion=True: write subjects to state_companion.json and skip the
@@ -70,8 +71,17 @@ class DebugPublisher:
         vehicles happened to score, which is as slow as it sounds.
 
         Set once; it does not change during a run.
+
+        `points` is one polygon, or a list of polygons (disposal may watch
+        several areas). Published as "areas" (all of them) plus "area" (the
+        first), so a page that only ever drew one still draws something.
         """
-        self._area = [[int(x), int(y)] for x, y in points] if points else None
+        if points and len(points[0]) and isinstance(points[0][0], (list, tuple)):
+            polys = [p for p in points if len(p) >= 3]
+        else:
+            polys = [points] if points else []
+        self._areas = [[[int(x), int(y)] for x, y in p] for p in polys] or None
+        self._area = self._areas[0] if self._areas else None
 
     def stash(self, frame):
         """Take a clean copy of this frame, but only when a publish is due (the detectors draw on
@@ -149,7 +159,7 @@ class DebugPublisher:
         self._seq += 1
         state = {
             "seq": self._seq, "wall": now, "media_ts": media_ts,
-            "frame_w": orig_w, "frame_h": orig_h, "area": self._area,
+            "frame_w": orig_w, "frame_h": orig_h, "area": self._area, "areas": self._areas,
             "subjects": sorted(self._entries.values(), key=lambda e: (e["violation"], str(e["id"]))),
         }
         if self._companion:

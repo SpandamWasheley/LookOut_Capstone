@@ -198,6 +198,10 @@ def scored_as(cand, level, now=10.0):
         Likely      object + arrival + person + left  0.95 (+ persisted = 1.00)
     """
     cand.confirmed, cand.weak, cand.rejected = True, False, False
+    # A confirmed object has, by definition, been read as garbage at some look;
+    # without this the zero-garbage cap would hold every helper-built candidate
+    # at Monitoring.
+    cand.peak_garbage = 0.5
     # A reference patch has to EXIST for the arrival cue to be answerable; see
     # Candidate.arrival_proven.
     cand.ref_patch = np.zeros((4, 4), dtype=np.uint8)
@@ -894,11 +898,12 @@ class ConfirmTests(TestCase):
         # 'pile of plastic bottles' the moment the prompt list grew.
         self.sack = disposal.PROMPTS.index("sack")
         self.person = len(disposal.PROMPTS)
-        self.dog = len(disposal.PROMPTS) + 1
+        self.dog = len(disposal.PROMPTS) + disposal.REJECT.index("animal")
 
     def test_a_bag_alone_confirms(self):
+        bag = disposal.PROMPTS.index("plastic bag")
         ok, (name, score), _ = disposal.confirm(
-            FakeWorld([(0, 0.31)]), self.crop, self.garbage_ids)
+            FakeWorld([(bag, 0.31)]), self.crop, self.garbage_ids)
         self.assertTrue(ok)
         self.assertEqual(name, "plastic bag")
         self.assertAlmostEqual(score, 0.31, places=5)
@@ -908,7 +913,7 @@ class ConfirmTests(TestCase):
         ok, _g, (r_name, _r) = disposal.confirm(
             FakeWorld([(0, 0.22), (self.dog, 0.55)]), self.crop, self.garbage_ids)
         self.assertFalse(ok)
-        self.assertEqual(r_name, "dog")
+        self.assertEqual(r_name, "animal")
 
     def test_a_bag_outscoring_a_person_confirms(self):
         ok, (name, _s), _r = disposal.confirm(
@@ -989,8 +994,8 @@ class TrustedRejectTests(TestCase):
         """detect_scene does not return dogs or cats, so nothing here may
         speak to them -- a confident "dog" must still be able to reject."""
         absent = disposal.absent_rejects(self.OBJ, persons=[], vehicles=[])
-        self.assertNotIn("dog", absent)
-        self.assertNotIn("cat", absent)
+        self.assertNotIn("animal", absent)
+        self.assertNotIn("potted plant", absent)
 
 
 class ConfirmWithAbsentTests(TestCase):
@@ -1001,7 +1006,7 @@ class ConfirmWithAbsentTests(TestCase):
         self.garbage_ids = disposal.garbage_class_ids()
         self.person = disposal.PROMPTS.index("plastic bag") + len(disposal.PROMPTS) \
             if False else len(disposal.PROMPTS) + disposal.REJECT.index("person")
-        self.dog = len(disposal.PROMPTS) + disposal.REJECT.index("dog")
+        self.dog = len(disposal.PROMPTS) + disposal.REJECT.index("animal")
 
     def test_a_hallucinated_person_no_longer_beats_the_bag(self):
         """The exact footage case: sack 7%, 'person' 86%, no person in sight."""
@@ -1030,7 +1035,7 @@ class ConfirmWithAbsentTests(TestCase):
                                 self.garbage_ids,
                                 absent=frozenset(disposal.TRUSTED_REJECTS))[1:]
         self.assertEqual(disposal.classify(g, r), disposal.REJECTED)
-        self.assertEqual(r[0], "dog")
+        self.assertEqual(r[0], "animal")
 
     def test_the_next_best_reject_takes_over(self):
         """Dropping the discounted class must not drop the ones behind it."""
@@ -1038,7 +1043,7 @@ class ConfirmWithAbsentTests(TestCase):
         _ok, _g, r = disposal.confirm(disposal_world(pairs), self.crop,
                                       self.garbage_ids,
                                       absent=frozenset({"person"}))
-        self.assertEqual(r[0], "dog")
+        self.assertEqual(r[0], "animal")
 
     def test_discounting_never_raises_the_garbage_score(self):
         """It declines a veto; it does not manufacture confidence."""
@@ -1070,7 +1075,7 @@ class DumperIsNotALookAlikeTests(TestCase):
         self.ids = disposal.garbage_class_ids()
         self.bag = disposal.PROMPTS.index("garbage bag")
         self.person = len(disposal.PROMPTS) + disposal.REJECT.index("person")
-        self.dog = len(disposal.PROMPTS) + disposal.REJECT.index("dog")
+        self.dog = len(disposal.PROMPTS) + disposal.REJECT.index("animal")
 
     def cand(self, had_owner):
         c = disposal.Candidate(1, OBJ, 0.0)
@@ -1113,7 +1118,7 @@ class DumperIsNotALookAlikeTests(TestCase):
         """A dog, a bin, a chair or a bucket still rejects outright -- the
         owner says nothing about those."""
         absent = disposal.dumper_rejects(self.cand(True))
-        for name in ("dog", "trash can", "chair", "bucket"):
+        for name in ("animal", "trash can", "chair", "bucket"):
             cid = len(disposal.PROMPTS) + disposal.REJECT.index(name)
             v, _g, r = self.verdict([(self.bag, 0.13), (cid, 0.60)], absent)
             self.assertEqual(v, disposal.REJECTED, f"{name} should still reject")
@@ -1193,7 +1198,7 @@ class FixtureCannotHaveArrivedTests(TestCase):
         """Only fixtures are ruled out by arrival. A dog can walk in and sit
         down, so arriving says nothing about whether it is a dog."""
         absent = disposal.fixture_rejects(self.cand(True))
-        for name in ("dog", "cat", "person", "chair"):
+        for name in ("animal", "potted plant", "person", "chair"):
             self.assertEqual(self.verdict(name, 0.60, absent),
                              disposal.REJECTED, name)
 
@@ -1524,17 +1529,17 @@ class CombinedConfirmTests(TestCase):
 
     def test_a_dog_still_wins_against_combined_garbage(self):
         """Combination must not let corroborated noise beat a clear reject."""
-        dog_id = len(disposal.PROMPTS) + disposal.REJECT.index("dog")
+        dog_id = len(disposal.PROMPTS) + disposal.REJECT.index("animal")
         world = FakeWorld([(0, 0.10), (1, 0.09), (dog_id, 0.80)])
         ok, _best_g, best_r = disposal.confirm(
             world, np.zeros((20, 20, 3), dtype=np.uint8), conf=0.15)
         self.assertFalse(ok)
-        self.assertEqual(best_r[0], "dog")
+        self.assertEqual(best_r[0], "animal")
 
     def test_reject_classes_are_not_combined_with_each_other(self):
         """They are different OBJECTS, not different words for one. Two
         confused rejects must not pool into a rejection."""
-        dog = len(disposal.PROMPTS) + disposal.REJECT.index("dog")
+        dog = len(disposal.PROMPTS) + disposal.REJECT.index("animal")
         bike = len(disposal.PROMPTS) + disposal.REJECT.index("bicycle")
         world = FakeWorld([(dog, 0.10), (bike, 0.09)])
         _ok, _best_g, best_r = disposal.confirm(
@@ -1895,6 +1900,48 @@ class AreaTests(TestCase):
         self.assertFalse(area.contains_box((400, 50, 20, 20), (200, 500, 3)))
 
 
+class MultiAreaTests(TestCase):
+    """Several disposal areas -- the left and right pavements of one street --
+    are one watched region: inside ANY of them counts, the road between none."""
+
+    LEFT = [(0.0, 0.0), (0.3, 0.0), (0.3, 1.0), (0.0, 1.0)]
+    RIGHT = [(0.7, 0.0), (1.0, 0.0), (1.0, 1.0), (0.7, 1.0)]
+    SHAPE = (400, 1000, 3)
+
+    def test_a_blob_in_either_area_is_contained(self):
+        area = disposal.Area.union([self.LEFT, self.RIGHT])
+        self.assertTrue(area.contains_box((100, 100, 40, 40), self.SHAPE))
+        self.assertTrue(area.contains_box((850, 100, 40, 40), self.SHAPE))
+
+    def test_the_ground_between_the_areas_is_not(self):
+        area = disposal.Area.union([self.LEFT, self.RIGHT])
+        self.assertFalse(area.contains_box((480, 100, 40, 40), self.SHAPE))
+
+    def test_points_norm_stays_the_first_polygon(self):
+        area = disposal.Area.union([self.LEFT, self.RIGHT])
+        self.assertEqual(len(area.polygons), 2)
+        self.assertEqual(area.points_norm, [tuple(map(float, p)) for p in self.LEFT])
+
+    def test_every_polygon_is_validated(self):
+        with self.assertRaises(ValueError):
+            disposal.Area.union([self.LEFT, [(0.5, 0.5), (0.6, 0.6)]])
+        with self.assertRaises(ValueError):
+            disposal.Area.union([])
+
+    def test_a_single_area_still_has_one_polygon(self):
+        self.assertEqual(len(disposal.Area(self.LEFT).polygons), 1)
+
+    def test_stage_one_finds_an_object_in_the_second_area(self):
+        area = disposal.Area.union([[(0.0, 0.0), (0.1, 0.0), (0.1, 1.0), (0.0, 1.0)],
+                                    [(0.0, 0.0), (0.4, 0.0), (0.4, 1.0), (0.0, 1.0)]])
+        det = disposal.StaticObjectDetector(area=area)
+        now = warm_up(det)
+        for _ in range(40):
+            det.update(with_object(scene(), 40, 150), now)
+            now += 0.1
+        self.assertTrue(det.candidates)
+
+
 class AreaFiltersCandidatesTests(TestCase):
     """Stage 1 with an area: an out-of-area object must never become a
     candidate at all, rather than being created and discarded later."""
@@ -2225,7 +2272,7 @@ class ConfidenceFloorTests(TestCase):
         self.crop = scene(128, 128)
         self.garbage_ids = disposal.garbage_class_ids()
         self.person = len(disposal.PROMPTS)
-        self.dog = len(disposal.PROMPTS) + 1
+        self.dog = len(disposal.PROMPTS) + disposal.REJECT.index("animal")
 
     def test_a_tie_below_the_floor_does_not_alert(self):
         ok, (_n, score), _r = disposal.confirm(
@@ -2265,19 +2312,18 @@ class ConfidenceFloorTests(TestCase):
             FakeWorld([(0, 0.30), (self.dog, 0.55)]),
             self.crop, self.garbage_ids, conf=0.15)
         self.assertFalse(ok)
-        self.assertEqual(r_name, "dog")
+        self.assertEqual(r_name, "animal")
 
 
 class PromptListTests(TestCase):
     def test_the_commonly_dumped_things_are_wanted_classes(self):
-        for name in ("cardboard box", "rice sack", "styrofoam",
-                     "pile of plastic bottles"):
+        for name in ("cardboard box", "sack", "shopping bag", "plastic bag"):
             self.assertIn(name, disposal.PROMPTS)
 
     def test_the_containers_that_live_there_are_reject_classes(self):
         """A bin or a bucket sits still because it belongs there, which is
         exactly the look-alike the comparison has to throw out."""
-        for name in ("trash can", "garbage bin", "bucket", "potted plant"):
+        for name in ("trash can", "bucket", "potted plant", "chair"):
             self.assertIn(name, disposal.REJECT)
 
     def test_a_bare_box_is_no_longer_rejected(self):
@@ -2617,8 +2663,13 @@ class OcclusionTests(TestCase):
         for _ in range(int(disposal.OCCLUSION_HOLD_SECONDS / 0.5) + 10):
             det.update(scene(), now, ignore_boxes=vehicle)
             now += 0.5
-        self.assertEqual(det.candidates, [],
-                         "an object hidden this long is genuinely unobservable")
+        # Hidden this long it is unobservable to STAGE 1, so it is no longer
+        # tracked by blob -- but it was seen still long enough to be worth a
+        # look, so it is pinned for the bag check to ask about instead of being
+        # forgotten (PIN_UNJUDGED_MIN_STILL). If nothing garbage-like is there
+        # the presence loop releases it.
+        self.assertEqual(len(det.candidates), 1)
+        self.assertTrue(det.candidates[0].pinned and det.candidates[0].pin_unjudged)
 
     def test_an_object_actually_removed_is_still_dropped(self):
         """The guard against the fix going too far: nothing is covering the
@@ -3124,6 +3175,38 @@ class PossibleAlertTests(TestCase):
         shot.assert_not_called()
         self.assertEqual(Alert.objects.get(pk=cand.alert_pk).image_url, before)
 
+    def test_a_lowered_status_keeps_the_peak_confidence(self):
+        """A bag filed at 40% and lowered by a later look that found nothing must
+        still say 40% on its card, not 0%."""
+        cmd, _mod = self._command()
+        cand = self._candidate()
+        self._fire(cmd, cand, scoring.VIOLATION, score=0.40)
+        self.assertTrue(self._fire(cmd, cand, scoring.MONITORING, score=0.0))
+        alert = Alert.objects.get(pk=cand.alert_pk)
+        self.assertEqual(alert.level, scoring.MONITORING)
+        self.assertAlmostEqual(alert.object_confidence, 0.40, places=5)
+        self.assertAlmostEqual(alert.confidence, 0.40, places=5)
+
+    def test_a_second_rise_to_the_same_peak_keeps_the_original_photo_and_crop(self):
+        """Possible -> Monitoring -> Possible is not a new peak. The photo and the
+        crop beside Object confidence must stay the ones that first earned
+        Possible, not the frame at the second rise."""
+        cmd, _mod = self._command()
+        cand = self._candidate()
+        self._fire(cmd, cand, scoring.MONITORING, score=0.2)
+        self._fire(cmd, cand, scoring.VIOLATION, score=0.40)       # first time at Possible
+        self._fire(cmd, cand, scoring.MONITORING, score=0.0)       # lowered
+        before = Alert.objects.get(pk=cand.alert_pk)
+        with mock.patch.object(cmd, "_save_still") as still,                 mock.patch.object(cmd, "_save_object_crop") as crop:
+            self.assertTrue(self._fire(cmd, cand, scoring.VIOLATION, score=0.65))
+        still.assert_not_called()
+        crop.assert_not_called()
+        after = Alert.objects.get(pk=cand.alert_pk)
+        self.assertEqual(after.level, scoring.WARNING)
+        self.assertEqual(after.image_url, before.image_url)
+        self.assertEqual(after.object_crop_image_url, before.object_crop_image_url)
+        self.assertAlmostEqual(after.object_confidence, 0.40, places=5)
+
     def test_the_alert_carries_the_cue_vector(self):
         """Disposal is a scored detector now, so its card renders through the
         same checklist path as the other four -- no client change needed."""
@@ -3233,6 +3316,46 @@ class OneRowPerPlaceTests(TestCase):
                          "same status on the same spot is not news")
         self.assertEqual(self._rows().count(), 1)
         self.assertEqual(again.alert_pk, first.alert_pk)
+
+    def test_a_second_live_candidate_cannot_steal_the_first_ones_row(self):
+        """Two piles dropped close enough together are still two live
+        Candidate objects existing AT THE SAME TIME -- not one candidate
+        stage 1 lost and re-raised. Adopting here would overwrite the first
+        pile's evidence with a crop of the second, different, pile."""
+        cmd, cd = self._command(), self._cooldown()
+        first = disposal.Candidate(1, self.LEFT, 0.0)
+        near = (self.LEFT[0] + 10, self.LEFT[1], self.LEFT[2], self.LEFT[3])
+        second = disposal.Candidate(2, near, 1.0)
+        detector = types.SimpleNamespace(scale=1.0, candidates=[first, second])
+        kwargs = {"confirmed": 0, "possible": 0, "cooldown": 0, "upgraded": 0,
+                  "adopted": 0}
+        scored_as(first, scoring.VIOLATION, 10.0)
+        self.assertTrue(cmd._alert(first, detector, scene(640, 360),
+                                   "garbage bag", 0.4, 10.0,
+                                   SystemSettings.load(), cd, dict(kwargs)))
+        row = self._rows().get()
+
+        scored_as(second, scoring.VIOLATION, 11.0)
+        cmd._alert(second, detector, scene(640, 360), "shopping bag", 0.9,
+                   11.0, SystemSettings.load(), cd, dict(kwargs))
+
+        self.assertIsNone(second.alert_pk,
+                          "first candidate is still live -- second must not "
+                          "take over its row")
+        self.assertEqual(self._rows().count(), 1)
+        row.refresh_from_db()
+        self.assertEqual(row.suspect, "garbage bag",
+                         "the first pile's evidence must not be overwritten "
+                         "by a different, concurrently-live candidate")
+
+        # Now the first candidate is actually gone (stage 1 forgot it) -- a
+        # fresh id for the same spot may adopt exactly as before.
+        detector.candidates = [second]
+        self.assertFalse(cmd._alert(second, detector, scene(640, 360),
+                                    "shopping bag", 0.9, 12.0,
+                                    SystemSettings.load(), cd, dict(kwargs)))
+        self.assertEqual(second.alert_pk, row.pk)
+        self.assertEqual(self._rows().count(), 1)
 
     def test_the_adopted_row_is_the_one_that_gets_the_upgrade(self):
         """The whole value of adopting: a Possible opened by a candidate that
@@ -3908,3 +4031,219 @@ class AnnotatedClipTests(TestCase):
         cmd = self._command()
         self.assertNotEqual(cmd.LIVE_CONFIRMED, cmd.LIVE_WEAK)
         self.assertNotEqual(cmd.LIVE_WEAK, cmd.LIVE_REJECTED)
+
+
+class PeopleNearTests(TestCase):
+    """The presence hold's geometry: edge to edge, not centre to centre."""
+
+    def test_overlapping_person_is_near(self):
+        self.assertEqual(disposal.people_near((100, 100, 20, 20), [(90, 60, 60, 120)], 10), 1)
+
+    def test_seated_person_with_far_centre_is_still_near(self):
+        # object on the ground at the foot of a tall box: centres 70px apart,
+        # edges touching.
+        self.assertEqual(disposal.people_near((100, 170, 20, 20), [(80, 60, 60, 110)], 10), 1)
+
+    def test_distant_person_is_not_near(self):
+        self.assertEqual(disposal.people_near((100, 100, 20, 20), [(400, 100, 60, 120)], 80), 0)
+
+    def test_counts_each_person(self):
+        boxes = [(90, 60, 60, 120), (130, 60, 60, 120), (900, 60, 60, 120)]
+        self.assertEqual(disposal.people_near((100, 100, 20, 20), boxes, 10), 2)
+
+    def test_no_people_is_zero(self):
+        self.assertEqual(disposal.people_near((1, 1, 2, 2), None, 10), 0)
+
+
+class OnTargetTests(TestCase):
+    """Only garbage found ON the candidate counts, not garbage the padding took in."""
+
+    def setUp(self):
+        self.crop = scene(300, 300)
+        self.ids = disposal.garbage_class_ids()
+        self.bag = disposal.PROMPTS.index("plastic bag")
+
+    def test_overlap_measured_against_the_smaller_box(self):
+        self.assertTrue(disposal.on_target((10, 10, 20, 20), (0, 0, 200, 200)))
+        self.assertTrue(disposal.on_target((0, 0, 200, 200), (10, 10, 20, 20)))
+        self.assertFalse(disposal.on_target((0, 150, 50, 200), (0, 0, 300, 100)))
+
+    def test_a_bag_below_the_candidate_does_not_confirm_it(self):
+        """The fence box that took credit for the sack dumped beneath it."""
+        world = FakeWorld([(self.bag, 0.85)], boxes=[(100, 220, 160, 280)])
+        ok, (name, score), _ = disposal.confirm(
+            world, self.crop, self.ids, target=(50, 50, 250, 150))
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_a_bag_on_the_candidate_still_confirms(self):
+        world = FakeWorld([(self.bag, 0.85)], boxes=[(100, 60, 160, 140)])
+        ok, (name, _s), _ = disposal.confirm(
+            world, self.crop, self.ids, target=(50, 50, 250, 150))
+        self.assertTrue(ok)
+        self.assertEqual(name, "plastic bag")
+
+    def test_no_target_keeps_the_old_behaviour(self):
+        world = FakeWorld([(self.bag, 0.85)], boxes=[(100, 220, 160, 280)])
+        ok, _g, _r = disposal.confirm(world, self.crop, self.ids)
+        self.assertTrue(ok)
+
+
+class HeldKeepTests(TestCase):
+    """A candidate held for people survives stage 1 losing it, but not forever."""
+
+    def test_kept_while_held_then_dropped(self):
+        det = disposal.StaticObjectDetector()
+        cand = disposal.Candidate(1, (10, 10, 20, 20), 0.0)
+        det.candidates = [cand]
+        cand.keep_until = 30.0
+        det._match([], 20.0)
+        self.assertIn(cand, det.candidates)
+        det._match([], 31.0)
+        self.assertNotIn(cand, det.candidates)
+
+    def test_never_held_is_dropped_on_the_usual_grace(self):
+        det = disposal.StaticObjectDetector()
+        cand = disposal.Candidate(1, (10, 10, 20, 20), 0.0)
+        det.candidates = [cand]
+        det._match([], 20.0)
+        self.assertNotIn(cand, det.candidates)
+
+
+class DryRunRiseTests(TestCase):
+    """A dry run must show a place's status rising, as a real row would."""
+
+    def test_rise_only_when_the_level_outranks_the_stored_one(self):
+        from core.vision import scoring
+        cd = disposal.SpatialCooldown()
+        cd.remember((10, 10), 0.0, None, scoring.MONITORING)
+        order = scoring.LEVEL_ORDER
+        self.assertIsNone(cd.rise((10, 10), 1.0, scoring.MONITORING, order))
+        self.assertEqual(cd.rise((10, 10), 2.0, scoring.WARNING, order),
+                         scoring.MONITORING)
+        self.assertIsNone(cd.rise((10, 10), 3.0, scoring.MONITORING, order))
+        self.assertIsNone(cd.rise((10, 10), 4.0, scoring.WARNING, order))
+
+    def test_unknown_place_never_rises(self):
+        from core.vision import scoring
+        cd = disposal.SpatialCooldown()
+        self.assertIsNone(cd.rise((500, 500), 0.0, scoring.VIOLATION,
+                                  scoring.LEVEL_ORDER))
+
+
+class AnchorTests(TestCase):
+    """A candidate stays where it was born; it does not follow a blob away."""
+
+    def _det(self):
+        return disposal.StaticObjectDetector()
+
+    def test_a_blob_near_the_anchor_matches(self):
+        det = self._det()
+        cand = disposal.Candidate(1, (100, 100, 20, 20), 0.0)
+        det.candidates = [cand]
+        born = det._match([(110, 100, 20, 20)], 1.0)
+        self.assertEqual(born, [])
+        self.assertEqual(len(det.candidates), 1)
+
+    def test_a_blob_that_would_make_it_walk_starts_a_new_candidate(self):
+        det = self._det()
+        cand = disposal.Candidate(1, (100, 100, 20, 20), 0.0)
+        det.candidates = [cand]
+        # Each step is inside MATCH_DIST of the box's LATEST position ...
+        for step, x in enumerate((125, 150, 175), start=1):
+            det._match([(x, 100, 20, 20)], float(step))
+        # ... but the third is 75 px from where it was born.
+        self.assertEqual(len(det.candidates), 2)
+        self.assertEqual(det.candidates[0].anchor, (110.0, 110.0))
+
+
+class ZeroGarbageCapTests(TestCase):
+    """An object the bag check has shown no real evidence on stays on the watchlist."""
+
+    def _scored(self, peak, score=0.0, looks=0):
+        from core.management.commands import watch_disposal
+        cmd = watch_disposal.Command()
+        cand = scored_as(disposal.Candidate(1, (10, 10, 20, 20), 0.0),
+                         scoring.VIOLATION, 100.0)
+        cand.confirmed, cand.weak = False, True
+        cand.peak_garbage, cand.score, cand.garbage_looks = peak, score, looks
+        return cmd._score(cand, 100.0, SystemSettings.load())
+
+    def test_no_garbage_reading_ever_is_monitoring_only(self):
+        self.assertEqual(self._scored(0.0).level, scoring.MONITORING)
+
+    def test_one_strong_reading_lifts_the_cap(self):
+        self.assertIn(self._scored(0.35).level, (scoring.WARNING, scoring.VIOLATION))
+        self.assertIn(self._scored(0.0, score=0.35).level,
+                      (scoring.WARNING, scoring.VIOLATION))
+
+    def test_one_stray_modest_reading_does_not(self):
+        """The bag carried past an empty fence patch, read at 22% once."""
+        self.assertEqual(self._scored(0.22, looks=1).level, scoring.MONITORING)
+        self.assertEqual(self._scored(0.06, looks=3).level, scoring.MONITORING)
+
+    def test_a_modest_reading_repeated_does(self):
+        self.assertIn(self._scored(0.15, looks=2).level,
+                      (scoring.WARNING, scoring.VIOLATION))
+
+    def test_the_cap_can_be_switched_off(self):
+        old = disposal.ZERO_GARBAGE_CAP
+        disposal.ZERO_GARBAGE_CAP = False
+        try:
+            self.assertNotEqual(self._scored(0.0).level, scoring.MONITORING)
+        finally:
+            disposal.ZERO_GARBAGE_CAP = old
+
+
+class ArrivalColourTests(TestCase):
+    """Colour backs up the brightness test; it never replaces it."""
+
+    def _patches(self):
+        before = np.full((40, 40, 3), (118, 120, 122), np.uint8)       # mid-grey ground
+        now = before.copy()
+        now[15:25, 15:25] = (95, 105, 140)     # a dark reddish pile: brightness barely moves, colour does
+        return before, now, (15, 15, 10, 10)
+
+    def test_brightness_alone_misses_a_dark_coloured_pile(self):
+        before, now, inner = self._patches()
+        g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
+        g1 = cv2.cvtColor(now, cv2.COLOR_BGR2GRAY)
+        i, r = disposal.arrival_change(g0, g1, inner)
+        self.assertLess(i, disposal.ARRIVAL_MIN_CHANGE)
+
+    def test_colour_sees_it(self):
+        before, now, inner = self._patches()
+        i, r = disposal.arrival_change_colour(before, now, inner)
+        self.assertGreaterEqual(i, disposal.ARRIVAL_MIN_CHANGE)
+        self.assertLess(r, 0.05)
+
+    def test_a_whole_scene_colour_shift_is_not_arrival(self):
+        before, now, inner = self._patches()
+        shifted = np.clip(before.astype(np.int16) + (0, 0, 30), 0, 255).astype(np.uint8)
+        i, r = disposal.arrival_change_colour(before, shifted, inner)
+        self.assertLess(i - r, disposal.ARRIVAL_MIN_MARGIN)
+
+    def test_missing_colour_reference_is_unanswerable(self):
+        self.assertEqual(disposal.arrival_change_colour(None, np.zeros((4, 4, 3), np.uint8), (0, 0, 2, 2)), (0.0, 0.0))
+
+
+class CoveredByPersonTests(TestCase):
+    """The light alternative to the presence hold: only a look a person COVERS is skipped."""
+
+    def test_person_standing_over_the_object_covers_it(self):
+        self.assertTrue(disposal.covered_by_person((100, 100, 40, 40), [(80, 60, 100, 200)]))
+
+    def test_person_beside_it_does_not_cover_it(self):
+        # right next to the object, no overlap: the hold would block this, this rule must not
+        self.assertFalse(disposal.covered_by_person((100, 100, 40, 40), [(145, 60, 100, 200)]))
+
+    def test_person_overlapping_a_corner_is_not_enough(self):
+        self.assertFalse(disposal.covered_by_person((100, 100, 40, 40), [(130, 130, 100, 100)]))
+
+    def test_half_inside_counts(self):
+        self.assertTrue(disposal.covered_by_person((100, 100, 40, 40), [(120, 90, 100, 100)]))
+
+    def test_no_people_or_empty_box(self):
+        self.assertFalse(disposal.covered_by_person((100, 100, 40, 40), []))
+        self.assertFalse(disposal.covered_by_person((100, 100, 40, 40), None))
+        self.assertFalse(disposal.covered_by_person((100, 100, 0, 40), [(0, 0, 500, 500)]))

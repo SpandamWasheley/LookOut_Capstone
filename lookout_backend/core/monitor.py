@@ -643,6 +643,24 @@ class LiveMonitor:
         # Resolved once: stream_url on the row if set, else settings.STREAM_URL from
         # this machine's .env (see Camera.resolved_stream_url).
         stream_url = camera.resolved_stream_url
+
+        # TensorRT engines, used whenever they exist on this machine. Unlike
+        # Run Detection's explicit "use engine" toggle (a loud 400 when the file
+        # is missing), a missing engine here FALLS BACK to the .pt: live
+        # detection must not refuse to start because an optional speed-up has
+        # not been exported on this PC. The fallback is reported through the
+        # status warning, so it is never silent. LOOKOUT_MODEL only changes the
+        # merged model (recognition.MODEL_PATH); parking's yolov8n.pt and the
+        # pose model are untouched by it.
+        missing = []
+        merged_engine = base / "core" / "vision" / "merged_v2.engine"
+        if merged_engine.exists():
+            env["LOOKOUT_MODEL"] = str(merged_engine)
+        else:
+            missing.append("merged_v2.engine")
+        from core.vision import disposal as disposal_cv
+        disposal_engine = disposal_cv.engine_cache_path().exists()
+
         from core.models import SystemSettings
         merged = ["watch_merged", "--source", stream_url, "--camera", camera.code]
         if not SystemSettings.load().far_mode:
@@ -663,6 +681,13 @@ class LiveMonitor:
         if SystemSettings.load().disposal_enabled:
             commands["disposal"] = ["watch_disposal", "--source", stream_url,
                                     "--camera", camera.code]
+            if disposal_engine:
+                commands["disposal"].append("--engine")
+            else:
+                missing.append("the disposal bag-check engine")
+        if missing:
+            self._warning = ("Running on PyTorch (.pt) because " + " and ".join(missing)
+                             + " was not found on this PC.")
         procs, job_ids = {}, []
         for name, args in commands.items():
             procs[name], job_id = self._spawn(name, camera, args=args, ldir=ldir, env=env)

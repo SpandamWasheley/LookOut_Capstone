@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { AlertTriangle, Camera, CalendarDays, Zap, ArrowUpRight, Radio } from "lucide-react";
+import { AlertTriangle, Camera, CalendarDays, ClipboardList, Repeat, ArrowUpRight, Radio } from "lucide-react";
 import { mapAlert } from "./alertModel";
 import { NotificationBell } from "./NotificationBell";
 import { AlertToast } from "./AlertToast";
@@ -15,7 +15,7 @@ import { ResidentLog } from "./ResidentLog";
 import { RunDetectionPage } from "./RunDetectionPage";
 import { AboutPage } from "./AboutPage";
 import { useTestingTools } from "./useTestingTools";
-import { getAlerts, getAlertCounts, getCameras, getOfficers } from "./api";
+import { getAlerts, getAlertCounts, getCameras, getOfficers, apiFetch } from "./api";
 
 // `onAlerts` is handed each polled alert list so arrivals can be spotted where
 // they actually arrive — in the response — rather than by an effect trying to
@@ -25,6 +25,7 @@ function useLiveOverviewData(onAlerts) {
   const [cameras, setCameras] = useState([]);
   const [officers, setOfficers] = useState([]);
   const [counts, setCounts] = useState(null);
+  const [alertsLoaded, setAlertsLoaded] = useState(false);
 
   // Kept in a ref so a new callback identity cannot restart the poll.
   const onAlertsRef = useRef(onAlerts);
@@ -37,6 +38,7 @@ function useLiveOverviewData(onAlerts) {
       getAlerts().then((res) => {
         const list = res.results ?? res;
         setAlerts(list);
+        setAlertsLoaded(true);
         onAlertsRef.current?.(list);
       }).catch(() => {});
       // Counts come from a dedicated endpoint so KPI tiles are always accurate
@@ -50,7 +52,7 @@ function useLiveOverviewData(onAlerts) {
     return () => clearInterval(interval);
   }, []);
 
-  return { alerts, cameras, officers, counts };
+  return { alerts, cameras, officers, counts, alertsLoaded };
 }
 
 // "config" is on EVERY role, because My Account is a section of Settings
@@ -99,7 +101,7 @@ function AdminDashboard({ user, onLogout }) {
   const safePage = allowed.includes(activePage) ? activePage : allowed[0];
 
   const { toast, dismiss, handleAlerts, setSuppressed } = useAlertToaster();
-  const { alerts, counts } = useLiveOverviewData(handleAlerts);
+  const { alerts, counts, alertsLoaded } = useLiveOverviewData(handleAlerts);
 
   // Capture the timestamp from the event and store it so it survives the page
   // switch — CameraGrid may not be mounted yet when the event fires, so passing
@@ -125,6 +127,19 @@ function AdminDashboard({ user, onLogout }) {
   // while it decides whether the page is allowed to make a sound.
   useEffect(() => armAlertSound(), []);
 
+  // TEMPORARY (promo filming): F8 files one new alert so it pops up on cue.
+  // Admin only. Remove with core/promo_fire.py and its route.
+  useEffect(() => {
+    if (role !== "admin") return undefined;
+    const onKey = (e) => {
+      if (e.key !== "F8" || e.repeat) return;
+      e.preventDefault();
+      apiFetch("/promo/fire/", { method: "POST" }).catch(() => {});
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [role]);
+
   // KPI values come from the counts endpoint (accurate totals, no page cap).
   // Fall back to 0 until the first counts response arrives.
   const alertCount     = counts?.active     ?? 0;
@@ -134,11 +149,15 @@ function AdminDashboard({ user, onLogout }) {
   const todayCount     = counts?.today      ?? 0;
   const todayActiveCount = counts?.today_active ?? 0;
 
+  // Active alerts flagged for reassignment (an assignee declined or went quiet).
+  const reassignCount = alerts.filter((a) => a.status === "active" && a.needs_reassignment).length;
+
   const kpis = [
     { label: "Pending Review", value: alertCount,      sub: "Not yet assigned",                   accent: "#ef4444", icon: AlertTriangle },
-    { label: "Assigned",       value: dispatchedCount,  sub: `${alertCount} awaiting assignment`, accent: "#3b82f6", icon: Radio },
+    { label: "Assigned",       value: dispatchedCount,  sub: "In Progress", accent: "#3b82f6", icon: Radio },
+    { label: "Needs Reassign", value: reassignCount,   sub: `${reassignCount} pending`,          accent: "#f97316", icon: Repeat },
     { label: "Alerts Today",   value: todayCount,       sub: `${todayActiveCount} unassigned`,    accent: "#3b82f6", icon: CalendarDays },
-    { label: "Total Alerts",   value: totalCount,       sub: `${resolvedCount} resolved`,         accent: "#a855f7", icon: Zap },
+    { label: "Total Alerts",   value: totalCount,       sub: `${resolvedCount} resolved`,         accent: "#a855f7", icon: ClipboardList },
   ];
 
   return (
@@ -186,7 +205,7 @@ function AdminDashboard({ user, onLogout }) {
             </div>
 
             {/* KPI row */}
-            <div className="grid grid-cols-4 gap-4 px-6 py-4 flex-shrink-0">
+            <div className="grid grid-cols-5 gap-4 px-6 py-4 flex-shrink-0">
               {kpis.map((kpi) => {
                 const Icon = kpi.icon;
                 return (
@@ -201,10 +220,10 @@ function AdminDashboard({ user, onLogout }) {
                     >
                       <Icon size={15} style={{ color: kpi.accent }} />
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-xl font-semibold leading-none" style={{ color: "var(--foreground)" }}>{kpi.value}</div>
-                      <div className="text-xs font-medium mt-1" style={{ color: "var(--muted-foreground)" }}>{kpi.label}</div>
-                      <div className="text-[13px] mt-0.5" style={{ color: kpi.accent, opacity: 0.85 }}>{kpi.sub}</div>
+                    <div className="text-2xl font-semibold leading-none" style={{ color: "var(--foreground)" }}>{kpi.value}</div>
+                    <div className="min-w-0 ml-auto text-right">
+                      <div className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>{kpi.label}</div>
+                      <div className="text-[13px] mt-1" style={{ color: kpi.accent, opacity: 0.85 }}>{kpi.sub}</div>
                     </div>
                   </div>
                 );
@@ -227,10 +246,7 @@ function AdminDashboard({ user, onLogout }) {
                     <span className="text-sm font-medium" style={{ color: "var(--foreground)" }}>Feeds</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1.5 text-[13px]" style={{ color: "#ef4444" }}>
-                      <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse inline-block" />
-                      REC
-                    </div>
+                    {/* TEMPORARY (promo): REC indicator hidden. */}
                     <button
                       className="flex items-center gap-1 text-xs hover:cursor-pointer hover:underline"
                       style={{ color: "var(--muted-foreground)" }}
@@ -240,8 +256,8 @@ function AdminDashboard({ user, onLogout }) {
                     </button>
                   </div>
                 </div>
-                <div className="flex-1 overflow-y-auto p-4">
-                  <CameraGrid compact />
+                <div className="flex-1 min-h-0 overflow-hidden p-4">
+                  <CameraGrid compact isAdmin={role === "admin"} />
                 </div>
               </div>
 
@@ -268,7 +284,7 @@ function AdminDashboard({ user, onLogout }) {
                   )}
                 </div>
                 <div className="flex-1 min-h-0 overflow-hidden p-4">
-                  <AlertFeed compact externalAlerts={alerts} user={user} />
+                  <AlertFeed compact externalAlerts={alerts} loading={!alertsLoaded} user={user} />
                 </div>
               </div>
             </div>

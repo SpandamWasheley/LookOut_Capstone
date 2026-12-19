@@ -15,6 +15,13 @@ class CoreConfig(AppConfig):
         Only for `runserver` (in its reloaded child process, so it runs once), never for migrate,
         tests or management commands. Delayed a few seconds so the server is up first.
         """
+        # Every process, before the runserver-only work below: a detector that
+        # Run Detection launched watches its stop file from here, so Stop ends
+        # it the way Ctrl+C does instead of killing its queued clips. A no-op
+        # without LOOKOUT_STOP_FILE. See core/stop_signal.py.
+        from core import stop_signal
+        stop_signal.install()
+
         if "runserver" not in sys.argv:
             return
         if os.environ.get("RUN_MAIN") != "true" and "--noreload" not in sys.argv:

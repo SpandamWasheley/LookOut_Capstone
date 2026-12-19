@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { CheckCircle, X, MapPin, Clock, Shield, Search, FileText, ArrowUpDown } from "lucide-react";
 import { violationDisplay, resolveViolationType } from "./constants/violationTypes";
 import { ViolationModal } from "./ViolationModal";
@@ -9,6 +9,7 @@ import { OutcomeFilterDropdown } from "./OutcomeFilterDropdown";
 import { DateFilterDropdown } from "./DateFilterDropdown";
 import { DispatcherFilterDropdown } from "./DispatcherFilterDropdown";
 import { getAllAlerts, updateAlert, getDispatchers } from "./api";
+import { SkeletonTableRows } from "./Skeletons";
 
 const outcomeConfig = {
   resolved:     { label: "Resolved",  color: "#10b981", bg: "rgba(16,185,129,0.1)",  icon: CheckCircle },
@@ -32,12 +33,16 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
   // needs the ones still waiting to be reviewed. Filtering one polled list two
   // ways beats polling the same endpoint twice, and it cannot drift.
   const [allAlerts, setAllAlerts] = useState([]);
+  // False until the first fetch settles, so the empty state is not shown while loading.
+  const [loaded, setLoaded] = useState(false);
   const [typeFilter, setTypeFilter] = useState(new Set());
   const [outcomeFilter, setOutcomeFilter] = useState(new Set());
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [sortOrder, setSortOrder] = useState("newest");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const searchPending = deferredSearch !== search;
   const [selected, setSelected] = useState(null);
   const [toast, setToast] = useState(null);
   // Admin-only "filter by dispatcher" — the pool of accounts it can match
@@ -55,7 +60,8 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
       // to what THIS account may see.
       getAllAlerts({ closed: 1 })
         .then((res) => setAllAlerts((res.results ?? res).map(mapAlert)))
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setLoaded(true));
     };
     refresh();
     const interval = setInterval(refresh, 4000);
@@ -93,12 +99,12 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
       && a.assignedById !== dispatcherFilter && a.reviewedById !== dispatcherFilter) return false;
     const typeLabel = violationDisplay(a.type).label;
     const matchSearch =
-      !search ||
-      typeLabel.toLowerCase().includes(search.toLowerCase()) ||
-      a.id.toLowerCase().includes(search.toLowerCase()) ||
-      a.officersAssignedNames.some((name) => name.toLowerCase().includes(search.toLowerCase()));
+      !deferredSearch ||
+      typeLabel.toLowerCase().includes(deferredSearch.toLowerCase()) ||
+      a.id.toLowerCase().includes(deferredSearch.toLowerCase()) ||
+      a.officersAssignedNames.some((name) => name.toLowerCase().includes(deferredSearch.toLowerCase()));
     return matchSearch;
-  }), [finishedAlerts, outcomeFilter, typeFilter, dateFrom, dateTo, isAdmin, dispatcherFilter, search]);
+  }), [finishedAlerts, outcomeFilter, typeFilter, dateFrom, dateTo, isAdmin, dispatcherFilter, deferredSearch]);
 
   // The visible order only — doesn't affect which rows match, so it's kept
   // separate from the filter above instead of one combined pass.
@@ -211,7 +217,7 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
         {/* Table */}
         {/* The frame clips to its rounded corners; the scroller inside keeps its bar off them. */}
         <div className="flex-1 min-h-0 rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
-        <div className="h-full overflow-y-auto scrollbar-visible inset-scroll">
+        <div className="h-full overflow-y-auto scrollbar-visible inset-scroll lk-results" data-pending={searchPending || undefined}>
           {/* Header */}
           <div
             className="grid gap-x-4 px-4 py-2.5 text-[13px] font-semibold sticky top-0"
@@ -245,7 +251,7 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
               <div
                 key={alert.id}
                 onClick={() => setSelected(alert)}
-                className="grid gap-x-4 px-4 py-3 items-center cursor-pointer transition-colors group hover:bg-white/[0.02]"
+                className="record-row lk-row-in grid gap-x-4 px-4 py-3 items-center cursor-pointer group"
                 style={{
                   gridTemplateColumns: "2.2fr 2.6fr 1.1fr 0.8fr 0.3fr",
                   borderBottom: idx < sorted.length - 1 ? "1px solid var(--border)" : "none",
@@ -346,8 +352,8 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
 
                 {/* View */}
                 <div className="flex justify-end">
-                  <span className="text-[13px] opacity-0 group-hover:opacity-100 flex items-center gap-1 px-2 py-1 rounded-md"
-                    style={{ color: "#f59e0b", background: "rgba(245,158,11,0.08)" }}>
+                  <span className="text-[13px] opacity-0 group-hover:opacity-100 transition-opacity duration-150 flex items-center gap-1 px-2 py-1 rounded-md"
+                    style={{ color: "#3b82f6", background: "rgba(59,130,246,0.10)" }}>
                     <FileText size={10} /> View
                   </span>
                 </div>
@@ -355,7 +361,8 @@ export function RecordsPage({ user, onOpenAlerts = () => {} }) {
             );
           })}
 
-          {sorted.length === 0 && (
+          {!loaded && <SkeletonTableRows label="Loading records" />}
+          {loaded && sorted.length === 0 && (
             <div className="flex flex-col items-center justify-center py-16 gap-2"
               style={{ background: "var(--card)" }}>
               <FileText size={28} style={{ color: "var(--muted-foreground)" }} />

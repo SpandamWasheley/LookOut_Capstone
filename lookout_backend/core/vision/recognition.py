@@ -278,13 +278,13 @@ class ClipRecorder:
             # Transcode to H.264 with ffmpeg for browser compatibility.
             # -movflags +faststart moves moov atom to front for streaming without
             # downloading the whole file. -crf 28 provides good quality/size tradeoff.
-            return _run_ffmpeg([
+            return _blur_when_written(_run_ffmpeg([
                 "-i", temp_path,
                 "-vf", EVIDENCE_SCALE,
                 *H264_ARGS,
                 "-movflags", "+faststart",
                 str(path),
-            ])
+            ]), path)
         finally:
             # Clean up temp file.
             try:
@@ -354,6 +354,17 @@ def _run_ffmpeg(args, timeout=300):
         return False
 
 
+def _blur_when_written(ok, path):
+    """Every evidence clip leaves through here: if it was written, the heads in
+    it are blurred (core/vision/privacy.py) before anyone can open it. The
+    return value is the write's own result -- a blur that could not run leaves
+    the clip as it was and does not turn a saved clip into a failed one."""
+    if ok:
+        from . import privacy
+        privacy.blur_clip(path)
+    return ok
+
+
 def cut_raw_clip(source_path, start_sec, duration_sec, out_path):
     """Cuts [start_sec, start_sec + duration_sec) directly out of a seekable
     source video file with -c copy (stream copy, no re-encode) — full source
@@ -365,14 +376,14 @@ def cut_raw_clip(source_path, start_sec, duration_sec, out_path):
     This only works for a real file/seekable stream, not a live RTSP feed,
     which can't be seeked backwards this way.
     """
-    return _run_ffmpeg([
+    return _blur_when_written(_run_ffmpeg([
         "-ss", f"{max(0.0, start_sec):.3f}",
         "-i", str(source_path),
         "-t", f"{duration_sec:.3f}",
         "-c", "copy",
         "-movflags", "+faststart",
         str(out_path),
-    ], timeout=60)
+    ], timeout=60), out_path)
 
 
 class PendingClips:
@@ -559,13 +570,13 @@ class RawFrameRecorder:
                 written += reps
             writer.release()
 
-            return _run_ffmpeg([
+            return _blur_when_written(_run_ffmpeg([
                 "-i", temp_path,
                 "-vf", EVIDENCE_SCALE,
                 *H264_ARGS,
                 "-movflags", "+faststart",
                 str(path),
-            ])
+            ]), path)
         finally:
             try:
                 os.unlink(temp_path)

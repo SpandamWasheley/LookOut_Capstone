@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { Radio, X, Check, AlertTriangle, Search, ArrowLeft } from "lucide-react";
 import { violationDisplay } from "./constants/violationTypes";
 import { RecordingPlayer, QuietCard, StatusAndConfidenceRow } from "./ViolationModal";
@@ -19,7 +19,7 @@ function OfficerRow({ officer, count, isChecked, onToggle }) {
   return (
     <button
       onClick={onToggle}
-      className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-left transition-all"
+      className="lk-row-in w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-left transition-all"
       style={{
         background: isChecked ? "rgba(245,158,11,0.08)" : "var(--secondary)",
         border: `1px solid ${isChecked ? "rgba(245,158,11,0.3)" : "var(--border)"}`,
@@ -79,6 +79,8 @@ export function DispatchModal({ alert, officers, alerts, onAssign, onClose, onBa
   const [selected, setSelected] = useState(alert.officersAssignedIds ?? []);
   const [confirming, setConfirming] = useState(false);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const searchPending = deferredSearch !== search;
 
   // Saving with zero officers selected is allowed — it clears any assignment
   // and returns the alert to "active". Editing an already-dispatched alert is
@@ -101,8 +103,8 @@ export function DispatchModal({ alert, officers, alerts, onAssign, onClose, onBa
     ).length;
 
   const matchesSearch = (o) => {
-    if (!search.trim()) return true;
-    const q = search.trim().toLowerCase();
+    if (!deferredSearch.trim()) return true;
+    const q = deferredSearch.trim().toLowerCase();
     return o.name.toLowerCase().includes(q)
       || o.location.toLowerCase().includes(q)
       || o.badge.toLowerCase().includes(q);
@@ -181,7 +183,7 @@ export function DispatchModal({ alert, officers, alerts, onAssign, onClose, onBa
               />
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 lk-results" data-pending={searchPending || undefined}>
               {available.length === 0 && offline.length === 0 ? (
                 <div className="py-8 text-center text-[14px]" style={{ color: "var(--muted-foreground)" }}>
                   {officers.length === 0
@@ -253,12 +255,8 @@ export function DispatchModal({ alert, officers, alerts, onAssign, onClose, onBa
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 flex-shrink-0" style={{ borderTop: "1px solid var(--border)" }}>
-          <div className="flex items-center gap-2">
-            <button onClick={onClose} className="px-4 py-2 rounded-xl text-sm font-medium"
-              style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}>
-              Cancel
-            </button>
-          </div>
+          {/* No Cancel: the X and the back arrow already leave without saving. */}
+          <div />
 
           <div className="flex items-center gap-3">
             {selected.length > 0 && (
@@ -273,8 +271,11 @@ export function DispatchModal({ alert, officers, alerts, onAssign, onClose, onBa
               }}
               className="flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-medium transition-all"
               style={{
-                background: "rgba(245,158,11,0.2)",
-                color: "#f59e0b",
+                // Green for a fresh or reassign alert, where this is the
+                // decision that gets somebody moving; amber when it is only
+                // editing an assignment that already exists.
+                background: alreadyDispatched ? "rgba(245,158,11,0.2)" : "rgba(16,185,129,0.22)",
+                color: alreadyDispatched ? "#f59e0b" : "#10b981",
                 cursor: "pointer",
               }}
             >

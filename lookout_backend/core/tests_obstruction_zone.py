@@ -96,6 +96,27 @@ class AccrualTests(SimpleTestCase):
         self.assertEqual(fired[0]["label"], "car")
         self.assertGreaterEqual(fired[0]["score"], 5)
 
+    def test_two_separate_vehicles_parked_near_each_other_both_alert(self):
+        # The reported bug: a motorcycle parked right in front of a truck —
+        # two distinct, non-overlapping vehicles — each independently reached
+        # the threshold, but the truck's alert spatially "cooled down" the
+        # whole area around it (COOLDOWN_CENTER_DIST is normalised by the
+        # WIDER box, so a truck's radius reaches a motorcycle a full
+        # vehicle-length away) and the motorcycle never got its own alert.
+        truck = (100, 150, 350, 300)          # wide box
+        bike = (380, 220, 460, 300)           # does not overlap `truck` at all
+        z = zone(alert_score=5)
+        fired = []
+        t = 0.0
+        while t < 10:
+            fired += z.update(
+                [(1, truck, "truck", 0.9), (2, bike, "motorcycle", 0.9)], t, SHAPE)
+            t += 0.5
+        labels = sorted(f["label"] for f in fired)
+        self.assertEqual(labels, ["motorcycle", "truck"],
+                          "a nearby but distinct vehicle's alert was swallowed "
+                          "by the other one's spatial cooldown")
+
 
 class IdentityChurnTests(SimpleTestCase):
     """The reported bug: traffic going past reset the obstruction timer."""

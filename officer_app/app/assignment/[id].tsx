@@ -308,6 +308,9 @@ interface UnderlineInputProps extends Omit<TextInputProps, "placeholder" | "plac
   // label's line height and leave a blank gap above the field.
   label?: string;
   required?: boolean;
+  // A sample answer, shown faded as "Ex. <example>" while the field is empty, so
+  // it reads as a hint and not as something already typed.
+  example?: string;
 }
 
 // Shared by every free-text field in ResolveModal (name parts, notes) so the
@@ -316,7 +319,7 @@ interface UnderlineInputProps extends Omit<TextInputProps, "placeholder" | "plac
 // rule while focused. `style` (e.g. Notes' taller minHeight) is layered on
 // top of, not instead of, that base look.
 const UnderlineInput = React.forwardRef<TextInput, UnderlineInputProps>(function UnderlineInput(
-  { label, required, value, onChangeText, onFocus, onBlur, style, ...rest },
+  { label, required, example, value, onChangeText, onFocus, onBlur, style, ...rest },
   ref
 ) {
   const c = useColors();
@@ -324,7 +327,7 @@ const UnderlineInput = React.forwardRef<TextInput, UnderlineInputProps>(function
 
   return (
     <View style={cfStyles.fieldGroup}>
-      {label && <Text style={[cfStyles.fieldLabel, { color: c.mutedForeground }]}>{label}</Text>}
+      {label && <Text style={[cfStyles.fieldLabel, { color: c.mutedForeground }]}>{label}{required ? " *" : ""}</Text>}
       <TextInput
         ref={ref}
         style={[
@@ -332,8 +335,9 @@ const UnderlineInput = React.forwardRef<TextInput, UnderlineInputProps>(function
           { color: c.foreground, borderBottomColor: focused ? c.accent : c.border, borderBottomWidth: focused ? 2 : 1 },
           style,
         ]}
-        placeholder={required ? "Required" : "Optional"}
-        placeholderTextColor={c.mutedForeground}
+        placeholder={example ? `Ex. ${example}` : required ? "Required" : "Optional"}
+        // Half-strength: clearly a hint, never mistaken for typed text. (Colours here are 6-digit hex.)
+        placeholderTextColor={`${c.mutedForeground}80`}
         value={value}
         onChangeText={onChangeText}
         onFocus={(e) => {
@@ -398,6 +402,11 @@ function ResolveModal({
   const [lastName, setLastName] = useState("");
   const [suffix, setSuffix] = useState("");
   const [violatorBarangay, setViolatorBarangay] = useState<string | null>(null);
+  const [violatorPhone, setViolatorPhone] = useState("");
+  // Typed from the paper ticket, never generated. Optional until a ticket exists.
+  const [ticketNo, setTicketNo] = useState("");
+  const [ticketError, setTicketError] = useState("");
+  const [ticketPhoto, setTicketPhoto] = useState<{ uri: string; mimeType?: string | null } | null>(null);
   const [carriedBarangay, setCarriedBarangay] = useState(false);
   const [notes, setNotes] = useState("");
 
@@ -424,6 +433,10 @@ function ResolveModal({
       setLastName(editing.last_name_entered);
       setSuffix(editing.suffix_entered);
       setViolatorBarangay(editing.violator_barangay);
+      setViolatorPhone(editing.violator_phone ?? "");
+      setTicketNo(editing.ticket_id ?? "");
+      setTicketError("");
+      setTicketPhoto(null);
       setSelectedTypeIds(new Set(editing.violations));
       setNotes(editing.notes);
       setCarriedBarangay(false);
@@ -434,6 +447,10 @@ function ResolveModal({
       setLastName("");
       setSuffix("");
       setViolatorBarangay(null);
+      setViolatorPhone("");
+      setTicketNo("");
+      setTicketError("");
+      setTicketPhoto(null);
       setSelectedTypeIds(new Set());
       setNotes("");
       setCarriedBarangay(false);
@@ -498,6 +515,10 @@ function ResolveModal({
     setLastName("");
     setSuffix("");
     setViolatorBarangay(null);
+    setViolatorPhone("");
+    setTicketNo("");
+    setTicketError("");
+    setTicketPhoto(null);
     setCarriedBarangay(false);
     setNotes("");
     setFormError("");
@@ -534,6 +555,7 @@ function ResolveModal({
     submitLockRef.current = true;
     setSubmitting(true);
     setFormError("");
+    setTicketError("");
     try {
       if (editing) {
         // A correction, not a second filing: the alert is never resolved from
@@ -547,15 +569,18 @@ function ResolveModal({
           last_name_entered: lastName.trim(),
           suffix_entered: suffix,
           violator_barangay: violatorBarangay!,
+          violator_phone: violatorPhone.trim(),
+          ticket_id: ticketNo.trim() || null,
           violations: [...selectedTypeIds],
           notes: notes.trim(),
         });
+        if (ticketPhoto) await uploadPhotoQuietly(editing.id);
         onFiled();
         if (Platform.OS !== "web") Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         onClose();
         return;
       }
-      await api.createCitation({
+      const created = await api.createCitation({
         alert: assignment.dbId,
         officer: officerId,
         first_name_entered: firstName.trim(),
@@ -564,10 +589,13 @@ function ResolveModal({
         suffix_entered: suffix,
         barangay_of_violation: "TETUAN",
         violator_barangay: violatorBarangay!,
+        violator_phone: violatorPhone.trim(),
+        ticket_id: ticketNo.trim() || null,
         violations: [...selectedTypeIds],
         notes: notes.trim(),
         resolve_alert: false,
       });
+      if (ticketPhoto) await uploadPhotoQuietly(created.id);
       onFiled();
 
       if (action === "finish") {
@@ -582,6 +610,8 @@ function ResolveModal({
         setSuffix("");
         setCarriedBarangay(true);
         setNotes("");
+        setTicketNo("");
+        setTicketPhoto(null);
         // Carried types are already "confirmed" — re-collapse rather than
         // leave the full picker open for the next person.
         setTypesExpanded(false);
@@ -591,11 +621,29 @@ function ResolveModal({
         requestAnimationFrame(() => lastNameRef.current?.focus());
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message
-        : editing ? "Failed to save the correction." : "Failed to save record file.");
+      // A ticket number already used is shown under its own field, not as a general failure.
+      const ticketMsg = err instanceof api.ApiError
+        ? (err.data as { ticket_id?: string[] } | null)?.ticket_id?.[0]
+        : undefined;
+      if (ticketMsg) {
+        setTicketError(ticketMsg);
+      } else {
+        setFormError(err instanceof Error ? err.message
+          : editing ? "Failed to save the correction." : "Failed to save record file.");
+      }
     } finally {
       setSubmitting(false);
       submitLockRef.current = false;
+    }
+  };
+
+  // The record is already saved by the time the photo goes up, so a failed
+  // upload must not read as a failed filing: say so and carry on.
+  const uploadPhotoQuietly = async (citationId: number) => {
+    try {
+      if (ticketPhoto) await api.uploadTicketPhoto(citationId, ticketPhoto.uri, ticketPhoto.mimeType);
+    } catch {
+      setFormError("The record was saved, but the ticket photo could not be uploaded.");
     }
   };
 
@@ -801,10 +849,27 @@ function ResolveModal({
               </View>
             )}
 
+            <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Ticket</Text>
+            <UnderlineInput
+              label="Ticket no. (optional)"
+              example="2026-001234"
+              value={ticketNo}
+              onChangeText={(t) => { setTicketNo(t); if (ticketError) setTicketError(""); }}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              autoComplete="off"
+              maxLength={60}
+              style={{ fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) }}
+            />
+            {!!ticketError && <Text style={[cfStyles.errorText, { color: c.destructive }]}>{ticketError}</Text>}
+            {!ticketNo.trim() && (
+              <Text style={{ color: c.mutedForeground, fontSize: 12, marginTop: 4 }}>No ticket yet — type the number printed on the paper ticket once it is issued.</Text>
+            )}
+
             <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Violator name</Text>
-            <UnderlineInput label="First name" required value={firstName} onChangeText={setFirstName} />
-            <UnderlineInput label="Middle name" value={middleName} onChangeText={setMiddleName} />
-            <UnderlineInput label="Last name" required ref={lastNameRef} value={lastName} onChangeText={setLastName} />
+            <UnderlineInput label="First name" required example="Mathew" value={firstName} onChangeText={setFirstName} />
+            <UnderlineInput label="Middle name" example="Santos" value={middleName} onChangeText={setMiddleName} />
+            <UnderlineInput label="Last name" required example="Reyes" ref={lastNameRef} value={lastName} onChangeText={setLastName} />
             <View style={cfStyles.fieldGroup}>
               <Text style={[cfStyles.fieldLabel, { color: c.mutedForeground }]}>Suffix</Text>
               <Pressable
@@ -819,6 +884,17 @@ function ResolveModal({
                 <Feather name="chevron-down" size={16} color={c.mutedForeground} />
               </Pressable>
             </View>
+
+            <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Violator&apos;s phone number</Text>
+            <UnderlineInput
+              label="Phone number (optional)"
+              example="0917 123 4567"
+              value={violatorPhone}
+              onChangeText={setViolatorPhone}
+              keyboardType="phone-pad"
+              maxLength={20}
+              autoComplete="off"
+            />
 
             <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Violator&apos;s home barangay</Text>
             <Pressable

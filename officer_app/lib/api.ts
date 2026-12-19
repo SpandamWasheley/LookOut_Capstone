@@ -476,6 +476,10 @@ export interface ApiCitation {
   officer_name: string;
   barangay_of_violation: string;
   violator_barangay: string;
+  // Only sent to administrators and to the officer who filed the citation.
+  violator_phone?: string;
+  // The number written on the paper ticket; null/absent = no ticket yet.
+  ticket_id?: string | null;
   violations: number[];
   violation_labels: string[];
   notes: string;
@@ -498,6 +502,9 @@ export interface CreateCitationPayload {
   officer: number;
   barangay_of_violation?: string;
   violator_barangay: string;
+  violator_phone?: string;
+  // The number written on the paper ticket; null/absent = no ticket yet.
+  ticket_id?: string | null;
   violations: number[];
   notes?: string;
   // Stage 1 backend addition — mobile always sends false here and resolves
@@ -527,9 +534,36 @@ export interface UpdateCitationPayload {
   last_name_entered: string;
   suffix_entered?: string;
   violator_barangay: string;
+  violator_phone?: string;
+  // The number written on the paper ticket; null/absent = no ticket yet.
+  ticket_id?: string | null;
   violations: number[];
   notes?: string;
 }
 
 export const updateCitation = (id: number, payload: UpdateCitationPayload) =>
   apiFetch<ApiCitation>(`/citations/${id}/`, { method: "PATCH", body: JSON.stringify(payload) });
+
+// A photo of the paper ticket, sent after the citation exists. Multipart, so
+// it cannot go through apiFetch (which forces a JSON Content-Type); the
+// boundary header must come from fetch itself. Administrators are the only
+// ones who can read it back.
+export async function uploadTicketPhoto(id: number, uri: string, mimeType?: string | null) {
+  const send = async (bearer: string | null) => {
+    const form = new FormData();
+    // React Native's FormData takes a { uri, name, type } descriptor for a file.
+    form.append("photo", { uri, name: "ticket.jpg", type: mimeType || "image/jpeg" } as unknown as Blob);
+    return fetch(`${API_BASE_URL}/citations/${id}/ticket-photo/`, {
+      method: "POST",
+      headers: { "ngrok-skip-browser-warning": "true", ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+      body: form,
+    });
+  };
+  const token = await getAccessToken();
+  let response = await send(token);
+  if (response.status === 401 && token) {
+    const fresh = await refreshAccessToken();
+    if (fresh) response = await send(fresh);
+  }
+  if (!response.ok) throw new ApiError("The ticket photo could not be uploaded.", response.status, null);
+}

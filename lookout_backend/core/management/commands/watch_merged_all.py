@@ -112,7 +112,7 @@ class Command(MergedCommand):
         # brightened copy of the frame they were judged on.
         cmd.preprocess = False
         cmd.sharpen = False
-        cmd.parking_type = self._vtype("parking", "Illegal Parking", "#ef4444", "car")
+        cmd.parking_type = self._vtype("parking", "Parking Obstruction", "#f97316", "car")
         # The 30s annotated evidence clip, plus the raw-clip plumbing
         # _create_alert reads. _extra_source fills the last three in once the
         # source is known; set here so a failure before that can't AttributeError.
@@ -172,5 +172,6 @@ class Command(MergedCommand):
             cmd._area_sent = True
 
         conf = cmd.conf_override or (cfg.parking_confidence / 100)
+        cmd.cfg = cfg
         cmd._run_zone(frame, now, conf)
         cmd.clip.add(frame, now)

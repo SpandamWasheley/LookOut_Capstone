@@ -61,6 +61,25 @@ def has_disposal(edges):
                for spec in disposal_entries(edges).values())
 
 
+def disposal_polygons(edges):
+    """Every usable disposal polygon (>= 3 points), as point lists.
+
+    Disposal may have SEVERAL areas -- both pavements of one street, say --
+    each its own "disposal"-typed entry (keys "disposal", "disposal_2", ...).
+    They are one watched region between them: a blob inside any of them
+    counts. Ordered by key so the first area drawn stays the first read.
+    """
+    entries = disposal_entries(edges)
+    return [list(entries[k]["points"]) for k in sorted(entries, key=_area_order)
+            if len(entries[k].get("points") or []) >= 3]
+
+
+def _area_order(key):
+    # "disposal" < "disposal_2" < ... < "disposal_10" -- numeric, not lexical.
+    _, _, n = str(key).rpartition("_")
+    return (int(n) if n.isdigit() else 1, str(key))
+
+
 def rescaled(edges, old_size, new_size):
     """`edges` with every point moved from the (w, h) it was drawn at to the
     (w, h) it will be stored at.

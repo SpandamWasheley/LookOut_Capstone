@@ -253,7 +253,7 @@ const TwoCols = ({ left, right, below }) => (
 export function SystemConfig({ role = "admin" }) {
   const isAdmin = role === "admin";
   const visibleSections = isAdmin ? sections : sections.filter((s) => s.id === "account");
-  const [active, setActive] = useState(isAdmin ? "parking" : "account");
+  const [active, setActive] = useState("account"); // TEMPORARY (promo): was isAdmin ? "parking" : "account"
   const [saving, setSaving] = useState(false);
   const [testingTools, setTestingTools] = useState(readTestingTools);
   // Per-browser, like the one above: saved here, not on the server.

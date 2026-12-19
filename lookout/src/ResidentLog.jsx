@@ -1479,6 +1479,8 @@ export function ResidentLog({ alerts = [], onOpenAlerts = () => {}, role }) {
   const searchRef = useRef(null);
 
   const debouncedSearch = useDebouncedValue(searchInput, 250);
+  // The list is a beat behind the box; dim it while it catches up.
+  const searchPending = debouncedSearch !== searchInput;
   const sortKey = searchParams.get("sort") || "citations";
   const typeFilter = useMemo(
     () => new Set((searchParams.get("type") || "").split(",").filter(Boolean)),
@@ -1725,14 +1727,14 @@ export function ResidentLog({ alerts = [], onOpenAlerts = () => {}, role }) {
               )}
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2 lk-results" data-pending={searchPending || undefined}>
               {sorted.map((v) => {
                 const tier = citationTier(v.citation_count);
                 return (
                   <button
                     key={v.id}
                     onClick={() => setSelected(v)}
-                    className="violator-row w-full flex items-center gap-3 px-4 py-3 rounded-xl text-left outline-none"
+                    className="violator-row lk-row-in w-full flex items-center gap-3 px-4 py-3 rounded-xl text-left outline-none"
                     style={{
                       background: "var(--card)",
                       border: "1px solid var(--border)",

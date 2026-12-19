@@ -380,7 +380,7 @@ html:not(.dark) .text-white { color: var(--foreground); }
    Scoped to <main> so the sidebar (<aside>) keeps its own hover behavior.
    Hovering darkens the button's own color (brightness < 1) and animates a slight
    lift, instead of recoloring the label text. */
-main button { transition: filter 0.15s ease, transform 0.15s ease; }
+main button { transition: filter 0.25s ease, transform 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
 main button:not(:disabled):hover { filter: brightness(0.92); transform: translateY(-1px); }
 main button:not(:disabled):active { filter: brightness(0.85); transform: translateY(0); }
 
@@ -440,3 +440,117 @@ main button:not(:disabled):active { filter: brightness(0.85); transform: transla
 
 /* A scroller inside a rounded frame: keep the bar off the frame's corners. */
 .inset-scroll::-webkit-scrollbar-track { margin: 10px 0; background: transparent; }
+
+/* ── Motion: small, quick, transform/opacity only. The reduced-motion block
+   above already flattens every one of these for people who ask the OS. ──── */
+
+/* Alert cards: a gentle lift on hover, a press on click. */
+.alert-card { transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s ease, background-color 0.3s ease; }
+.alert-card:hover { box-shadow: 0 6px 16px rgba(0, 0, 0, 0.08); }
+.dark .alert-card:hover { box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35); }
+.alert-card:active { transform: translateY(0) scale(0.985); box-shadow: none; transition-duration: 0.12s; }
+
+/* A card that just arrived opens from nothing, so the ones below it ease
+   down to make room instead of jumping. No `to` frame: it ends at whatever
+   height the card really has. */
+@keyframes lookout-card-enter {
+  from { opacity: 0; transform: translate3d(0, -14px, 0) scale(0.97); height: 0; min-height: 0; margin-bottom: 0; }
+}
+.alert-card--enter { animation: lookout-card-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1); }
+
+/* The assignment pill pops in, and the card breathes a soft ring once. */
+@keyframes lookout-pill-pop {
+  0%   { opacity: 0; transform: scale(0.82); }
+  60%  { opacity: 1; transform: scale(1.07); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.lk-pill-pop { animation: lookout-pill-pop 0.5s cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes lookout-assign-ring {
+  0%   { box-shadow: inset 0 0 0 2px currentColor; opacity: 0.55; }
+  100% { box-shadow: inset 0 0 0 2px currentColor; opacity: 0; }
+}
+.lk-assign-ring { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; animation: lookout-assign-ring 1.4s ease-out forwards; }
+
+/* Dialogs: the dim fades (its COLOUR, not its opacity — fading the whole
+   overlay drags the panel and any backdrop blur through an offscreen pass
+   every frame, which is what made opening feel sticky), the panel settles
+   up from slightly small on the GPU. Leaving mirrors it, faster. */
+@keyframes lookout-dim-in  { from { background-color: transparent; } }
+@keyframes lookout-dim-out { to   { background-color: transparent; } }
+@keyframes lookout-dialog-in  { from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); } }
+@keyframes lookout-dialog-out { to   { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); } }
+.fixed.inset-0.items-center.justify-center { animation: lookout-dim-in 0.35s ease-out; }
+.fixed.inset-0.items-center.justify-center > :first-child {
+  animation: lookout-dialog-in 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform, opacity;
+}
+/* Leaving: modalExit.js leaves a still copy of a closing dialog behind for
+   a moment (React has already removed the real one) and fades it out. */
+@keyframes lookout-ghost-out { to { opacity: 0; } }
+.lk-ghost,
+.fixed.inset-0.items-center.justify-center.lk-ghost {
+  animation: lookout-ghost-out 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  pointer-events: none;
+}
+.fixed.inset-0.items-center.justify-center.lk-ghost > :first-child {
+  animation: lookout-dialog-out 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Switching tabs: the new page eases in. */
+@keyframes lookout-page-in { from { opacity: 0; transform: translate3d(0, 8px, 0); } }
+main > * { animation: lookout-page-in 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
+
+/* Clickable table rows (Records): the row's own colour is never touched.
+   A light blue wash and a bar on the left are painted OVER it with inset
+   shadows (which animate), so it is plain the whole row opens something. */
+.record-row {
+  box-shadow: inset 0 0 0 0 #60a5fa, inset 0 0 0 999px rgba(96, 165, 250, 0);
+  transition: box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.record-row:hover {
+  box-shadow: inset 4px 0 0 0 #60a5fa, inset 0 0 0 999px rgba(96, 165, 250, 0.10);
+}
+.record-row:active {
+  box-shadow: inset 4px 0 0 0 #60a5fa, inset 0 0 0 999px rgba(96, 165, 250, 0.17);
+}
+
+/* Toasts glide in from the edge they sit on (Tailwind 4 positions them with
+   the separate `translate` property, so animating `transform` cannot fight
+   the centring). Dropdown panels ease open the same way. */
+@keyframes lookout-toast-in-down { from { opacity: 0; transform: translate3d(0, -18px, 0) scale(0.96); } }
+@keyframes lookout-toast-in-up   { from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.96); } }
+@keyframes lookout-pop-in        { from { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.96); } }
+.fixed.top-5.rounded-xl:not(.lk-ghost)    { animation: lookout-toast-in-down 0.38s cubic-bezier(0.16, 1, 0.3, 1); }
+.fixed.bottom-5.rounded-xl:not(.lk-ghost) { animation: lookout-toast-in-up 0.38s cubic-bezier(0.16, 1, 0.3, 1); }
+.absolute.rounded-xl.shadow-2xl:not(.lk-ghost) { animation: lookout-pop-in 0.32s cubic-bezier(0.16, 1, 0.3, 1); transform-origin: top right; }
+
+/* No blur behind any dialog. A live backdrop blur is re-computed every frame
+   while the dialog animates — fine on the first window, but the second one in
+   a chain (alert -> Assign Officers) sits on top of video and a ghost of the
+   first, and that is when it stuttered. The dim is 60-80% black, so the blur
+   was close to invisible anyway. */
+.fixed.inset-0.items-center.justify-center {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Search results: rows that appear fade up into place, and while the list is
+   catching up with the box it dims a touch rather than snapping. */
+@keyframes lookout-row-in { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
+.lk-row-in { animation: lookout-row-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+.lk-results { transition: opacity 0.25s ease; }
+.lk-results[data-pending] { opacity: 0.55; }
+
+/* Rows cascade in instead of landing in the same frame: ~35ms apart, and only
+   the first eight, so a long list never spends a second arriving. */
+.lk-row-in:nth-child(2) { animation-delay: 0.035s; }
+.lk-row-in:nth-child(3) { animation-delay: 0.07s; }
+.lk-row-in:nth-child(4) { animation-delay: 0.105s; }
+.lk-row-in:nth-child(5) { animation-delay: 0.14s; }
+.lk-row-in:nth-child(6) { animation-delay: 0.175s; }
+.lk-row-in:nth-child(7) { animation-delay: 0.21s; }
+.lk-row-in:nth-child(n+8) { animation-delay: 0.245s; }
+
+/* Rows inside a dialog arrive WITH it: a second set of animations running
+   under the dialog's own makes the opening feel busy and heavy. */
+.fixed.inset-0.items-center.justify-center .lk-row-in { animation: none; }

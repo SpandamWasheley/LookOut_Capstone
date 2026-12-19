@@ -1072,8 +1072,10 @@ class EdgeKindTests(TestCase):
         """Parking traces its own on that run, so the canvas is free to mean
         the thing tracing does worst."""
         source = self._constants()
-        self.assertIn("(key === \"disposal\" || key === \"everything\") ? \"disposal\"",
-                      source)
+        block = source[source.index("export const edgeKind"):][:400]
+        for key in ("disposal", "merged4", "everything", "settings"):
+            self.assertIn(f'key === "{key}"', block)
+        self.assertIn('? "disposal"', block)
 
     def test_a_parking_or_merged4_run_draws_the_no_parking_area(self):
         source = self._constants()
@@ -1085,7 +1087,7 @@ class EdgeKindTests(TestCase):
         from django.conf import settings
         source = (Path(settings.BASE_DIR).parent / "lookout" / "src"
                   / "EdgeCanvas.jsx").read_text(encoding="utf-8")
-        self.assertIn("function toSpec(points, kind =", source)
+        self.assertIn("function toSpec(shapes, kind =", source)
         self.assertIn("type: kind", source)
 
     def test_the_page_passes_it_to_the_canvas_and_the_tracer(self):
@@ -1093,8 +1095,22 @@ class EdgeKindTests(TestCase):
         from django.conf import settings
         source = (Path(settings.BASE_DIR).parent / "lookout" / "src"
                   / "RunDetectionPage.jsx").read_text(encoding="utf-8")
-        self.assertIn("kind={edgeKind(violationType)}", source)
-        self.assertIn("edgeKind(violationType))", source)
+        # The combined options have two tabs, so the kind on screen is the
+        # tab's; every other detector's is still edgeKind's answer.
+        self.assertIn("bothAreas ? areaTab : edgeKind(violationType)", source)
+        self.assertIn("kind={activeKind}", source)
+        self.assertIn("traceZoneFromStaged(staged.stagedToken, activeKind)", source)
+
+    def test_the_combined_options_offer_a_road_tab_and_a_waste_tab(self):
+        from pathlib import Path
+        from django.conf import settings
+        source = (Path(settings.BASE_DIR).parent / "lookout" / "src"
+                  / "RunDetectionPage.jsx").read_text(encoding="utf-8")
+        self.assertIn('violationType === "everything" || violationType === "settings"', source)
+        self.assertIn('"No-parking road"', source)
+        self.assertIn('"Waste area"', source)
+        # Both areas travel in the one edges object.
+        self.assertIn("{ ...(drawn?.zone?.spec ?? {}), ...(drawn?.disposal?.spec ?? {}) }", source)
 
 
 class TraceKindTests(TestCase):

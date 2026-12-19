@@ -64,6 +64,13 @@
       "expo-secure-store",
       "expo-video",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "LookOut reads a photo you pick so it can be attached to the ticket you filed.",
+          "cameraPermission": "LookOut uses the camera so you can photograph the ticket you issued."
+        }
+      ],
+      [
         "expo-media-library",
         {
           "photosPermission": false,

@@ -27,7 +27,7 @@ from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from django.utils.text import get_valid_filename
 from rapidfuzz import process as rapidfuzz_process
-from core import zones
+from core import stop_signal, zones
 from django.db import connection
 from rest_framework import generics, permissions, serializers, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
@@ -51,6 +51,7 @@ from .models import (
     AssignmentNotice,
     Camera,
     Citation,
+    CitationSettlementEvent,
     DetectionJob,
     DevicePushToken,
     EmailVerificationCode,
@@ -826,6 +827,35 @@ def recordings(request):
 
 
 @api_view(["GET"])
+@permission_classes([permissions.IsAuthenticated])
+def alert_original(request, code, kind):
+    """The UNBLURRED original of an alert's clip. Admin, or a dispatcher when the admin allows it.
+
+    Evidence clips are saved with every head blurred (core/vision/privacy.py);
+    the original is kept outside MEDIA_ROOT, where nothing serves it, and this
+    is the only way to it. The dashboard fetches it with the account's own
+    Authorization header (the player already loads clips as blobs), so unlike a
+    tape segment it needs no ticket in the URL."""
+    from django.http import FileResponse
+
+    from core.vision import privacy
+
+    from core.permissions import can_view_unblurred
+    if not can_view_unblurred(request.user):
+        return Response({"detail": "You do not have permission to view the original."}, status=403)
+    alert = Alert.objects.filter(code=code).first()
+    if alert is None:
+        return Response({"detail": "No such alert."}, status=404)
+    url = alert.video_url if kind == "annotated" else alert.raw_video_url if kind == "raw" else ""
+    path = privacy.original_path(url) if url else None
+    if not path or not os.path.exists(path):
+        return Response({"detail": "No original is kept for this clip."}, status=404)
+    response = FileResponse(open(path, "rb"), content_type="video/mp4")
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@api_view(["GET"])
 @permission_classes([permissions.AllowAny])
 def recording_file(request, name):
     """Stream one segment, with HTTP Range support.
@@ -1321,6 +1351,195 @@ class CitationViewSet(viewsets.ModelViewSet):
             return [permissions.IsAuthenticated(), IsAdmin()]
         return super().get_permissions()
 
+    @action(detail=True, methods=["post"], permission_classes=[permissions.IsAuthenticated, IsAdmin],
+            parser_classes=[MultiPartParser, FormParser, JSONParser])
+    def settle(self, request, pk=None):
+        """Close this violation record. Admin only.
+
+        Every settlement is BOTH payment and community service, so the method
+        is always "both" and nothing here asks for it. Required: the ticket
+        number, the amount paid (> 0), the OR number and an evidence image of
+        the community service. Optional: the ticket photo, proof of payment,
+        the area cleaned, the hours (a whole number > 0) and remarks. The
+        optional ones are stored as NULL/blank when empty -- nothing may
+        assume they have a value."""
+        from decimal import Decimal, InvalidOperation
+
+        from django.utils import timezone
+
+        from core import settlement as st
+
+        citation = self.get_object()
+        if citation.settlement_status == Citation.SettlementStatus.SETTLED:
+            return Response({"detail": "This record is already settled."}, status=status.HTTP_409_CONFLICT)
+        d = request.data
+        errors = {}
+
+        # Ticket number: from the form (an admin may fix a typo or fill it in)
+        # or, failing that, what the record already has.
+        raw_ticket = d.get("ticket_id") if "ticket_id" in d else citation.ticket_id
+        ticket = st.normalize_ticket(raw_ticket)
+        if ticket is None:
+            errors["ticket_id"] = "Enter the ticket number."
+        elif Citation.objects.filter(ticket_id__iexact=ticket).exclude(pk=citation.pk).exists():
+            errors["ticket_id"] = "That ticket number is already used."
+
+        amount = None
+        raw_amount = str(d.get("amount") or "").strip()
+        try:
+            amount = Decimal(raw_amount).quantize(Decimal("0.01")) if raw_amount else None
+        except InvalidOperation:
+            amount = None
+        if amount is None or amount <= 0:
+            errors["amount"] = "Enter the amount."
+        or_number = str(d.get("or_number") or "").strip()[:50]
+        if not or_number:
+            errors["or_number"] = "Enter the receipt number."
+
+        hours = None
+        raw_hours = str(d.get("hours") or "").strip()
+        if raw_hours:
+            if not raw_hours.isdigit() or int(raw_hours) <= 0:
+                errors["hours"] = "Enter a whole number above 0, or leave it empty."
+            else:
+                hours = Decimal(int(raw_hours))
+        evidence_upload = request.FILES.get("evidence_image")
+        if evidence_upload is None:
+            errors["evidence_image"] = "Add an evidence image."
+        if errors:
+            raise serializers.ValidationError(errors)
+
+        # Files last: nothing is written to disk for a request that was refused.
+        evidence = st.save_proof(evidence_upload, field="evidence_image")
+        proof_name = st.save_proof(request.FILES["proof"]) if request.FILES.get("proof") else ""
+        ticket_photo = (st.save_proof(request.FILES["ticket_photo"], field="ticket_photo")
+                        if request.FILES.get("ticket_photo") else citation.ticket_photo)
+        area = str(d.get("area_cleaned") or "").strip()[:200]
+        remarks = (d.get("remarks") or "").strip()
+
+        with transaction.atomic():
+            citation.ticket_id = ticket
+            citation.ticket_photo = ticket_photo
+            citation.settlement_status = Citation.SettlementStatus.SETTLED
+            citation.settlement_method = Citation.SettlementMethod.BOTH
+            citation.settlement_amount = amount
+            citation.settlement_or_number = or_number
+            citation.settlement_hours = hours
+            citation.settlement_area_cleaned = area
+            citation.settlement_evidence = evidence
+            citation.settlement_remarks = remarks
+            citation.settlement_proof = proof_name
+            citation.settled_by = request.user
+            citation.settled_at = timezone.now()
+            citation.save()
+            CitationSettlementEvent.objects.create(
+                citation=citation, action="settled", by=request.user,
+                snapshot={"method": "both", "ticket_id": ticket, "amount": str(amount),
+                          "or_number": or_number, "hours": str(hours) if hours is not None else None,
+                          "area_cleaned": area or None, "remarks": remarks,
+                          "proof": proof_name, "evidence": evidence, "ticket_photo": ticket_photo})
+        return Response(self.get_serializer(citation).data)
+
+    @action(detail=True, methods=["post"], permission_classes=[permissions.IsAuthenticated, IsAdmin])
+    def reopen(self, request, pk=None):
+        """Put a settled record back to Open. A reason is required and logged;
+        what it was settled with (amount, receipt, evidence) stays in the history."""
+        citation = self.get_object()
+        if citation.settlement_status != Citation.SettlementStatus.SETTLED:
+            return Response({"detail": "This record is not settled."}, status=status.HTTP_409_CONFLICT)
+        reason = (request.data.get("reason") or "").strip()
+        if not reason:
+            raise serializers.ValidationError({"reason": "Say why it is being reopened."})
+        if len(reason) > 300:
+            raise serializers.ValidationError({"reason": "Keep the reason to 300 characters."})
+        with transaction.atomic():
+            CitationSettlementEvent.objects.create(
+                citation=citation, action="reopened", by=request.user, reason=reason)
+            citation.settlement_status = Citation.SettlementStatus.OPEN
+            citation.settlement_method = ""
+            citation.settlement_amount = None
+            citation.settlement_or_number = ""
+            citation.settlement_hours = None
+            citation.settlement_area_cleaned = ""
+            citation.settlement_evidence = ""
+            citation.settlement_remarks = ""
+            citation.settlement_proof = ""
+            citation.settled_by = None
+            citation.settled_at = None
+            citation.save()
+        return Response(self.get_serializer(citation).data)
+
+    @action(detail=True, methods=["post"], url_path="ticket-photo", permission_classes=[permissions.IsAuthenticated],
+            parser_classes=[MultiPartParser, FormParser])
+    def ticket_photo(self, request, pk=None):
+        """Attach a photo of the paper ticket. The officer who filed the record
+        (from the app) or an admin; a settled record is closed to the officer."""
+        from core import settlement as st
+
+        citation = self.get_object()
+        user = request.user
+        is_admin = user.role == User.Role.ADMIN
+        officer = getattr(user, "officer_profile", None)
+        owns = officer is not None and citation.officer_id == officer.id
+        if not (is_admin or (owns and citation.settlement_status != Citation.SettlementStatus.SETTLED)):
+            return Response({"detail": "Only the officer who filed this, or an administrator, can attach a ticket photo."},
+                            status=status.HTTP_403_FORBIDDEN)
+        upload = request.FILES.get("photo")
+        if upload is None:
+            raise serializers.ValidationError({"photo": "Choose a photo."})
+        citation.ticket_photo = st.save_proof(upload, field="photo")
+        citation.save(update_fields=["ticket_photo"])
+        return Response({"ok": True})
+
+    @action(detail=True, methods=["post", "delete"], permission_classes=[permissions.IsAuthenticated, IsAdmin],
+            parser_classes=[MultiPartParser, FormParser])
+    def report(self, request, pk=None):
+        """Attach (POST, PDF/JPG/PNG) or remove (DELETE) the report on a record. Admin only."""
+        from core import settlement as st
+
+        citation = self.get_object()
+        if request.method == "DELETE":
+            citation.report_file = ""
+            citation.report_name = ""
+            citation.report_size = None
+        else:
+            upload = request.FILES.get("report")
+            if upload is None:
+                raise serializers.ValidationError({"report": "Choose a file."})
+            citation.report_file, citation.report_name, citation.report_size = st.save_report(upload)
+        citation.save(update_fields=["report_file", "report_name", "report_size"])
+        return Response(self.get_serializer(citation).data)
+
+    @action(detail=True, methods=["get"], permission_classes=[permissions.IsAuthenticated, IsAdmin])
+    def proof(self, request, pk=None):
+        """A private image or file on a record. Admin only.
+
+        `?kind=` is proof (receipt, the default), evidence, ticket or report;
+        `?event=<id>` reads the one a since-reopened settlement carried."""
+        from django.http import FileResponse
+
+        from core import settlement as st
+
+        citation = self.get_object()
+        kind = request.query_params.get("kind", "proof")
+        event_id = request.query_params.get("event")
+        if event_id and kind in ("proof", "evidence", "ticket"):
+            ev = citation.settlement_events.filter(pk=event_id).first()
+            key = {"proof": "proof", "evidence": "evidence", "ticket": "ticket_photo"}[kind]
+            name = (ev.snapshot or {}).get(key, "") if ev else ""
+        else:
+            name = {"proof": citation.settlement_proof, "evidence": citation.settlement_evidence,
+                    "ticket": citation.ticket_photo, "report": citation.report_file}.get(kind, "")
+        path = st.proof_path(name)
+        if not path or not os.path.exists(path):
+            return Response({"detail": "Nothing on file."}, status=status.HTTP_404_NOT_FOUND)
+        content_type = ("application/pdf" if name.endswith(".pdf")
+                        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        if name.endswith(".docx") else "image/jpeg")
+        response = FileResponse(open(path, "rb"), content_type=content_type)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
     def destroy(self, request, *args, **kwargs):
         """Delete a citation whose alert has been REOPENED (and not closed again).
 
@@ -1462,7 +1681,10 @@ class ViolatorViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        return Violator.objects.annotate(citation_count=Count("citations")).order_by("last_name", "first_name")
+        return (Violator.objects
+                .annotate(citation_count=Count("citations"),
+                          open_count=Count("citations", filter=Q(citations__settlement_status="open")))
+                .order_by("last_name", "first_name"))
 
     @action(detail=False, methods=["get"])
     def search(self, request):
@@ -2003,6 +2225,11 @@ DETECTION_COMMANDS = {
     # DETECTION_COMPANIONS: it is watch_merged_all plus watch_disposal, run
     # side by side, which is what "all five" actually costs.
     "everything": "watch_merged_all",
+    # Whatever Settings has switched ON, and nothing else. The command here is
+    # only the registration -- create() replaces it with the real one from
+    # _settings_plan() at the moment the run starts, so the answer follows the
+    # switches as they are THEN, not as they were when the server booted.
+    "settings": "watch_merged_all",
 }
 # Detectors that judge vehicles against a marked no-parking area. Two tiers,
 # because the two mean different things to a caller:
@@ -2043,7 +2270,7 @@ EDGE_REQUIRED = frozenset()
 # unioned with. The moment that set emptied, merged4 fell out of CAPABLE too --
 # and a merged4 run with an area drawn would have had it silently dropped on
 # the way to the detector.
-EDGE_CAPABLE = frozenset({"parking", "disposal", "merged4", "everything"})
+EDGE_CAPABLE = frozenset({"parking", "disposal", "merged4", "everything", "settings"})
 # Detectors launched ALONGSIDE the primary one, as their own processes.
 #
 # "Merged" means one shared YOLO pass over merged_v2.pt, routed to four rule
@@ -2064,6 +2291,37 @@ DETECTION_COMPANIONS = {
     # three plus parking; disposal runs headless beside it.
     "everything": ("watch_disposal",),
 }
+
+
+def _settings_plan(cfg):
+    """The run "Settings" asks for -> (command, extra args, companions), or None.
+
+    Every detector's own switch in Settings decides whether it is part of the
+    run, so switching smoking, drinking and knife off leaves only parking and
+    waste, and so on. Nothing that is off is launched at all, rather than
+    launched and left idling: an upload run is a one-off, so there is no
+    reason to load a model that will be thrown away.
+
+    Parking, smoking, drinking and knife share watch_merged_all (`--only`
+    picks which of them judge frames); waste can never share that pass, so it
+    is a companion beside it, or the primary when nothing else is on.
+    """
+    merged = [name for name, on in (("smoking", cfg.smoking_enabled),
+                                    ("drinking", cfg.drinking_enabled),
+                                    ("thief", cfg.thief_enabled)) if on]
+    parking, disposal = bool(cfg.parking_enabled), bool(cfg.disposal_enabled)
+    if merged and parking:
+        return "watch_merged_all", ["--only", ",".join(merged + ["parking"])], (
+            ("watch_disposal",) if disposal else ())
+    if merged:
+        return "watch_merged", ["--only", ",".join(merged)], (
+            ("watch_disposal",) if disposal else ())
+    if parking:
+        return "watch_parking", [], (("watch_disposal",) if disposal else ())
+    if disposal:
+        return "watch_disposal", [], ()
+    return None
+
 
 DETECTION_UPLOAD_EXTENSIONS = {".mp4", ".mkv", ".avi"}
 DETECTION_MAX_UPLOAD_BYTES = 1024 * 1024 * 1024  # 1GB
@@ -2118,7 +2376,22 @@ def _staged_frame_response(saved_path, token, source_filename):
         "image": "data:image/jpeg;base64," + base64.b64encode(buf).decode("ascii"),
         "width": w,
         "height": h,
+        # The area last drawn for this exact clip, or null. A suggestion only.
+        "saved_zone": _saved_zone_for(source_filename, saved_path),
     }, None
+
+
+def _saved_zone_for(source_filename, saved_path):
+    """The remembered area for a clip of this name AND size (see ZonePreset), or None."""
+    from core.models import ZonePreset
+    try:
+        preset = ZonePreset.objects.filter(
+            source_filename=source_filename, source_size=os.path.getsize(saved_path)).first()
+    except OSError:
+        return None
+    if preset is None:
+        return None
+    return {"edges": preset.edges, "width": preset.edges_width, "height": preset.edges_height}
 
 
 def _tail_log(path, max_chars=4000):
@@ -2132,6 +2405,44 @@ def _tail_log(path, max_chars=4000):
             return f.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
+
+
+STOP_FILE_NAME = "STOP"
+# How long Stop waits for a detector to finish its queued evidence clips
+# before killing it. Longer than _incidents.flush_clip_jobs' own 300 s, so the
+# detector's clean exit always gets the first chance.
+GRACEFUL_STOP_SECONDS = 360
+
+
+def _kill_after_grace(pids, grace):
+    """Wait up to `grace` seconds for these detector processes to exit after
+    their stop file was written, then kill whatever is left (children first,
+    e.g. a running ffmpeg). Runs on its own thread from cancel()."""
+    procs = []
+    for pid in pids:
+        try:
+            procs.append(psutil.Process(pid))
+        except psutil.NoSuchProcess:
+            pass
+    if not procs:
+        return
+    _gone, alive = psutil.wait_procs(procs, timeout=grace)
+    for proc in alive:
+        try:
+            victims = proc.children(recursive=True) + [proc]
+        except psutil.NoSuchProcess:
+            continue
+        for p in victims:
+            try:
+                p.terminate()
+            except psutil.NoSuchProcess:
+                pass
+        _g, still = psutil.wait_procs(victims, timeout=3)
+        for p in still:
+            try:
+                p.kill()
+            except psutil.NoSuchProcess:
+                pass
 
 
 def _watch_detection_job(job_id, proc, log_path, source_path, extras=()):
@@ -2711,6 +3022,17 @@ class DetectionJobViewSet(viewsets.ModelViewSet):
                 {"detail": f"Unknown violation_type. Choose one of: {', '.join(DETECTION_COMMANDS)}."},
                 status=400,
             )
+        companions = DETECTION_COMPANIONS.get(violation_type, ())
+        plan_args = []
+        if violation_type == "settings":
+            plan = _settings_plan(SystemSettings.load())
+            if plan is None:
+                return Response(
+                    {"detail": "Every detector is switched off in Settings. Turn on at "
+                               "least one before running from Settings."},
+                    status=400,
+                )
+            command, plan_args, companions = plan
 
         # A live camera runs the same watch_* command against its stream URL
         # instead of an uploaded file: no staging, no decode check, and
@@ -2879,6 +3201,21 @@ class DetectionJobViewSet(viewsets.ModelViewSet):
                         fields.append("obstruction_minutes")
                     test_camera.save(update_fields=fields)
 
+                    # Remember the area against THIS clip (name + size), so uploading
+                    # the same footage again brings it back without redrawing. Only
+                    # when an area was actually drawn and the clip's size is known.
+                    # Never allowed to fail the run: it is a convenience.
+                    if edges and edges_width and edges_height:
+                        try:
+                            from core.models import ZonePreset
+                            ZonePreset.objects.update_or_create(
+                                source_filename=source_filename,
+                                source_size=os.path.getsize(saved_path),
+                                defaults={"edges": edges, "edges_width": int(edges_width),
+                                          "edges_height": int(edges_height)})
+                        except Exception:
+                            logging.getLogger(__name__).exception("could not save the zone preset")
+
         log_dir = django_settings.MEDIA_ROOT / "uploads"
         os.makedirs(log_dir, exist_ok=True)
         log_path = f"{source_arg}.log" if camera is None else str(log_dir / f"{uuid.uuid4().hex}_live.log")
@@ -2903,11 +3240,34 @@ class DetectionJobViewSet(viewsets.ModelViewSet):
                         status=400,
                     )
                 env["LOOKOUT_MODEL"] = str(engine_path)
+                # Disposal's own second model (the YOLO-World bag check) is
+                # not the merged model above and has its own engine, built by
+                # `manage.py export_disposal_engine`. Checked here, loudly,
+                # for the same reason as merged_v2.engine just above: a
+                # watch_disposal that silently fell back to PyTorch because
+                # its engine was missing would look identical to one actually
+                # running TensorRT, and the whole point of the toggle is to
+                # know which one you are getting.
+                if command == "watch_disposal":
+                    from core.vision import disposal as disposal_cv
+                    world_engine_path = disposal_cv.engine_cache_path()
+                    if not world_engine_path.exists():
+                        log_file.close()
+                        return Response(
+                            {"detail": "TensorRT engine for the disposal bag check not "
+                                       "found. Export it first by running: "
+                                       "python manage.py export_disposal_engine"},
+                            status=400,
+                        )
             # --cascade only exists on watch_smoking (native-res person crops —
             # matches smoking_v5's ~25px training domain). The other three
             # watchers never define this flag, so passing it to them would
             # make argparse reject the whole command outright.
             cascade_args = ["--cascade"] if violation_type == "smoking" else []
+            # --engine only exists on watch_disposal, for the same reason
+            # --cascade is restricted above.
+            if command == "watch_disposal" and request.data.get("use_engine"):
+                cascade_args.append("--engine")
             # Trim: run over part of an uploaded clip instead of all of it.
             # Every watcher this page can launch takes --start/--end (see
             # core/vision/trim.py), so unlike --cascade this needs no per-type
@@ -2932,8 +3292,11 @@ class DetectionJobViewSet(viewsets.ModelViewSet):
             # evening band and the disposal waste-collection window. Only for uploaded clips,
             # and only the commands that take --clock.
             recorded_at = (request.data.get("recorded_at") or "").strip().replace("T", " ")[:16]
-            if recorded_at and camera is None and violation_type in (
-                    "drinking", "thief", "merged", "smdrink", "merged4", "everything", "disposal"):
+            # watch_parking alone is the one command here without --clock, so a
+            # Settings run only takes it when something else is in the run.
+            if recorded_at and camera is None and (violation_type in (
+                    "drinking", "thief", "merged", "smdrink", "merged4", "everything", "disposal")
+                    or (violation_type == "settings" and command != "watch_parking")):
                 from core.vision.clock import parse_clock
                 try:
                     parse_clock(recorded_at)
@@ -2973,10 +3336,13 @@ class DetectionJobViewSet(viewsets.ModelViewSet):
             shutil.rmtree(view_dir, ignore_errors=True)
             os.makedirs(view_dir, exist_ok=True)
             env["LOOKOUT_DEBUG_DIR"] = str(view_dir)
+            # Stop asks through this file rather than killing -- see cancel()
+            # and core/stop_signal.py. Inherited by the companions below too.
+            env[stop_signal.ENV] = str(Path(view_dir) / STOP_FILE_NAME)
             try:
                 proc = subprocess.Popen(
                     [sys.executable, "manage.py", command,
-                     "--source", source_arg, "--camera", camera_code, *cascade_args],
+                     "--source", source_arg, "--camera", camera_code, *cascade_args, *plan_args],
                     cwd=str(django_settings.BASE_DIR),
                     stdout=log_file, stderr=subprocess.STDOUT,
                     env=env,
@@ -2996,7 +3362,13 @@ class DetectionJobViewSet(viewsets.ModelViewSet):
             # primary's frame without any flicker or overwrite.
             extras = []
             companion_env = dict(env)
-            for companion in DETECTION_COMPANIONS.get(violation_type, ()):
+            # One directory per job: the primary publishes the live view
+            # (frame.jpg/state.json) to view_dir, and a companion sharing that
+            # same LOOKOUT_DEBUG_DIR would overwrite it with its own subjects
+            # under another violation's label. The stop-file var above is
+            # deliberately still inherited; this one is not.
+            companion_env.pop("LOOKOUT_DEBUG_DIR", None)
+            for companion in companions:
                 try:
                     extra = subprocess.Popen(
                         [sys.executable, "manage.py", companion, "--companion",
@@ -3171,6 +3543,20 @@ class DetectionJobViewSet(viewsets.ModelViewSet):
         job.status = DetectionJob.Status.CANCELLED
         job.finished_at = timezone.now()
         job.save(update_fields=["status", "finished_at"])
+
+        # Ask first. The detector stops detecting within half a second and
+        # then writes the evidence clips it still owes -- on a live run they
+        # are encoded AFTER the alert row exists, and killing the process here
+        # used to throw them away (ALT-0868). The kill below now only runs if
+        # it has not exited by the deadline, on a thread, so Stop still
+        # returns at once and a new run can start straight away.
+        from core import monitor as live_monitor
+        stop_file = Path(live_monitor.job_dir(job.id)) / STOP_FILE_NAME
+        if stop_signal.request(stop_file):
+            pids = [job.pid] + list(job.extra_pids or []) if job.pid else list(job.extra_pids or [])
+            threading.Thread(target=_kill_after_grace, args=(pids, GRACEFUL_STOP_SECONDS),
+                             daemon=True, name=f"stop-job-{job.id}").start()
+            return Response(self.get_serializer(job).data)
 
         for extra_pid in (job.extra_pids or []):
             # Before the primary, and failures ignored: a companion left alive

@@ -44,6 +44,9 @@ class CanEditOwnOpenCitation(permissions.BasePermission):
     def has_object_permission(self, request, view, obj):
         if request.method in permissions.SAFE_METHODS:
             return True
+        # A settled record is closed: correcting it would rewrite what was paid for.
+        if getattr(obj, "settlement_status", "open") == "settled":
+            return False
         officer = getattr(request.user, "officer_profile", None)
         if officer is None or obj.officer_id != officer.id:
             return False
@@ -63,3 +66,22 @@ class IsAdminOrReadOnly(permissions.BasePermission):
         if request.method in permissions.SAFE_METHODS:
             return True
         return request.user.role == User.Role.ADMIN
+
+
+def can_view_unblurred(user):
+    """May this account see the unblurred original of an evidence clip?
+
+    Admins always. A dispatcher (or a "both" account) only while the admin has
+    switched `SystemSettings.dispatcher_blur_toggle` on -- off by default, so a
+    dispatcher sees blurred footage unless an admin says otherwise. Officers
+    never. Read from the database on every call, so turning the switch off takes
+    effect on the next request, not at the next sign-in."""
+    role = getattr(user, "role", None)
+    if not getattr(user, "is_authenticated", False):
+        return False
+    if role == User.Role.ADMIN:
+        return True
+    if role in (User.Role.DISPATCHER, User.Role.BOTH):
+        from .models import SystemSettings
+        return bool(SystemSettings.load().dispatcher_blur_toggle)
+    return False
