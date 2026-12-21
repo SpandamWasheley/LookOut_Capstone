@@ -486,9 +486,7 @@ class AlertSerializer(serializers.ModelSerializer):
         cam = obj.camera
         if cam is None:
             return ""
-        # TEMPORARY (promo footage): uploaded-footage alerts are labelled as the
-        # barangay's real camera. Restore: return "Uploaded footage" for -TEST codes.
-        return "Hikvision DS-2CD1047G2" if cam.code.endswith("-TEST") else cam.name
+        return "Uploaded footage" if cam.code.endswith("-TEST") else cam.name
 
     def get_citation_issued(self, obj):
         return obj.citations.exists()

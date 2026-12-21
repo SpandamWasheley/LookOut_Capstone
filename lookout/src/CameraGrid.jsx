@@ -72,81 +72,6 @@ function useLiveSnapshot(cam, intervalMs = 40) {
   return url;
 }
 
-// TEMPORARY (promo footage): look-alike tiles that fill the 4x4 wall beside the
-// one real camera. Front-end only -- nothing here exists in the database, and
-// CLAUDE.md says LookOut is a single-camera system. Delete this block, the
-// `withPromoTiles` call below and the 4x4 default when filming is done.
-const PROMO_TILES = [
-  ["DS-2CD2143G2-I", "MC Enriquez Drive"], ["DS-2CD2347G2-LU", "Don Alfaro Street"],
-  ["DS-2CD2T47G2-L", "Estrada Street"], ["DS-2CD1027G2-LUF", "R.T. Lim Boulevard"],
-  ["DS-2CD2087G2-LU", "Pilar Street"], ["DS-2CD2643G2-IZS", "Mayor Jaldon Street"],
-  ["DS-2CD2T87G2-L", "Mabini Street"], ["DS-2CD2047G2-LU", "Rizal Street"],
-  ["DS-2CD1043G2-LIU", "Gen. Alvarez Street"], ["DS-2CD2183G2-IU", "Magay Road"],
-  ["DS-2CD2386G2-IU", "Tetuan Public Market"], ["DS-2CD2T85G1-I5", "Zone IV Road"],
-  ["DS-2CD2023G2-I", "Barangay Hall Street"], ["DS-2CD2546G2-IZS", "Sta. Maria Street"],
-  ["DS-2CD2163G2-IU", "Tetuan Elementary School Road"],
-].map(([model, street], i) => ({
-  id: `CAM-TTN-${String(i + 2).padStart(2, "0")}`,
-  dbId: null, name: `Hikvision ${model}`, zone: "",
-  address: street, status: "online", imageUrl: null, isLive: false, promo: true,
-}));
-// Display-only: the real code (CAM-SMOKE-01) stays in the database and in every
-// detector command; only the label drawn on the tile changes.
-const promoCode = (code) => (code === "CAM-SMOKE-01" ? "CAM-TTN-01" : code);
-// Looping stand-in footage for the real camera's tile. Drop the file at
-// lookout/public/promo/cam-ttn-01.mp4 (H.264 so every browser plays it). Absent or
-// unplayable => the tile quietly falls back to its normal feed.
-const PROMO_VIDEO = { "CAM-SMOKE-01": "/promo/cam-ttn-01.mp4" };
-// The stand-in clip behaves like a live feed: it runs on one wall clock, so
-// leaving the page, changing layout or expanding a tile and coming back picks it
-// up where it would be by now instead of starting over.
-// Kept in sessionStorage so a reload doesn't restart it; api.js clearAuth()
-// removes it, so signing out does.
-function promoClockStart() {
-  try {
-    const saved = Number(sessionStorage.getItem("lookout:promo-clock"));
-    if (saved) return saved;
-    const now = Date.now();
-    sessionStorage.setItem("lookout:promo-clock", String(now));
-    return now;
-  } catch { return 0; }
-}
-function PromoVideo({ src, className, style, onError, coverWhenWide = false }) {
-  const ref = useRef(null);
-  // In a narrow or tall box a left-anchored "cover" shows only a thin slice of
-  // the picture, so below 1.3:1 the whole frame is shown (letterboxed) instead.
-  const [wide, setWide] = useState(true);
-  useEffect(() => {
-    const box = ref.current?.parentElement;
-    if (!coverWhenWide || !box || typeof ResizeObserver === "undefined") return undefined;
-    const ro = new ResizeObserver(() => setWide(box.clientWidth / Math.max(1, box.clientHeight) >= 1.3));
-    ro.observe(box);
-    return () => ro.disconnect();
-  }, [coverWhenWide]);
-  const sync = () => {
-    const v = ref.current;
-    if (!v || !v.duration) return;
-    v.currentTime = ((Date.now() - promoClockStart()) / 1000) % v.duration;
-    v.play().catch(() => {});
-  };
-  const fit = coverWhenWide && !wide
-    ? { objectFit: "contain", objectPosition: "center", transform: "none" }
-    : null;
-  return (
-    <video ref={ref} src={src} autoPlay loop muted playsInline preload="auto"
-      onLoadedMetadata={sync} onError={onError} className={className} style={{ ...style, ...fit }} />
-  );
-}
-
-const withPromoTiles = (slots) => {
-  let k = 0;
-  return slots.map((c) => c ?? PROMO_TILES[k++] ?? null);
-};
-
-// Survives switching tabs (the page unmounts) but not a reload, so it is still
-// a per-visit choice. TEMPORARY (promo): starts at 2x2; the real default is 1x1.
-let rememberedLayout = "2x2";
-
 // NVR-style wall layouts. `cols` = grid columns; `tiles` = slots shown;
 // `hero` (optional) = span of the first tile, in cells, for the "1 + N" walls
 // (which are square grids, so the hero spans hero×hero and the rest fill around it).
@@ -365,9 +290,8 @@ function EmptyTile({ fill }) {
   );
 }
 
-function CameraTile({ cam, alert, isSelected, onSelect, onExpand, fill, quiet }) {
+function CameraTile({ cam, alert, isSelected, onSelect, onExpand, fill }) {
   const liveUrl = useLiveSnapshot(cam, 1000);
-  const [videoFailed, setVideoFailed] = useState(false);
   return (
     <div
       onClick={onSelect}
@@ -388,18 +312,8 @@ function CameraTile({ cam, alert, isSelected, onSelect, onExpand, fill, quiet })
           connecting={cam.isLive}
           className="w-full h-full object-cover transition-all duration-300"
         />
-        {PROMO_VIDEO[cam.id] && !videoFailed && (
-          <PromoVideo
-            src={PROMO_VIDEO[cam.id]}
-            coverWhenWide
-            onError={() => setVideoFailed(true)}
-            className="absolute inset-0 w-full h-full object-cover"
-            style={{ objectPosition: "left top" }} // keep the clip's burned-in date/camera name in frame
-          />
-        )}
-
         {/* LIVE badge for a streaming camera */}
-        {!quiet && cam.isLive && cam.status !== "offline" && (
+        {cam.isLive && cam.status !== "offline" && (
           <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-semibold"
             style={{ background: "rgba(239,68,68,0.85)", color: "#fff" }}>
             <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
@@ -422,9 +336,9 @@ function CameraTile({ cam, alert, isSelected, onSelect, onExpand, fill, quiet })
             className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium"
             style={{ background: "rgba(0,0,0,0.65)", color: "#cbd5e1", backdropFilter: "blur(4px)", fontFamily: "'DM Mono', monospace" }}
           >
-            {promoCode(cam.id)}
+            {cam.id}
           </div>
-          {cam.status === "online" && !cam.promo && !quiet && (
+          {cam.status === "online" && (
             <div className="flex items-center gap-1 px-1.5 py-0.5 rounded" style={{ background: "rgba(239,68,68,0.85)" }}>
               <span className="w-1 h-1 rounded-full bg-white animate-pulse" />
               <span className="text-[11px] font-semibold" style={{ color: "#fff", fontFamily: "'DM Mono', monospace" }}>LIVE</span>
@@ -473,7 +387,7 @@ function CameraTile({ cam, alert, isSelected, onSelect, onExpand, fill, quiet })
               fontFamily: "'DM Mono', monospace",
             }}
           >
-            {cam.promo || quiet ? "" : cam.status}
+            {cam.status}
           </div>
         </div>
       </div>
@@ -519,10 +433,6 @@ function ExpandedCamera({ cam, alert, onClose, isAdmin, onCameraUpdated }) {
             className="w-full h-full object-contain"
             iconSize={34}
           />
-          {PROMO_VIDEO[cam.id] && (
-            <PromoVideo src={PROMO_VIDEO[cam.id]}
-              className="absolute inset-0 w-full h-full object-contain bg-black" />
-          )}
           {cam.isLive && cam.status !== "offline" && (
             <div className="absolute top-3 left-3 flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold"
               style={{ background: "rgba(239,68,68,0.85)", color: "#fff" }}>
@@ -550,7 +460,7 @@ function ExpandedCamera({ cam, alert, onClose, isAdmin, onCameraUpdated }) {
               )}
             </div>
             <div className="text-[13px]" style={{ color: "var(--muted-foreground)", fontFamily: "'DM Mono', monospace" }}>
-              {promoCode(cam.id)} · {cam.zone || "—"} · {cam.status}
+              {cam.id} · {cam.zone || "—"} · {cam.status}
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -582,7 +492,6 @@ function ExpandedCamera({ cam, alert, onClose, isAdmin, onCameraUpdated }) {
     {showEdgeEditor && (
       <EdgeEditorModal
         camera={cam}
-        promoVideoSrc={PROMO_VIDEO[cam.id]} // TEMPORARY (promo): trace zones over a frame of the stand-in clip
         onClose={() => setShowEdgeEditor(false)}
         onSaved={(updated) => onCameraUpdated?.(updated)}
       />
@@ -643,7 +552,7 @@ export function CameraGrid({ compact = false, isAdmin: isAdminRole = false, jump
   const [alerts, setAlerts] = useState([]);
   // Always opens 1x1. Switching layout is a per-visit choice and is deliberately
   // not persisted, so leaving the tab or logging out resets it.
-  const [layoutKey, setLayoutKey] = useState(rememberedLayout); // TEMPORARY (promo): default 2x2, remembered while the app is open
+  const [layoutKey, setLayoutKey] = useState("1x1");
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
   const [showUpload, setShowUpload] = useState(false);
@@ -746,7 +655,6 @@ export function CameraGrid({ compact = false, isAdmin: isAdminRole = false, jump
   };
 
   const selectLayout = (key) => {
-    rememberedLayout = key;
     setLayoutKey(key);
     setMenuOpen(false);
   };
@@ -761,7 +669,6 @@ export function CameraGrid({ compact = false, isAdmin: isAdminRole = false, jump
           <CameraTile
             key={cam.id}
             cam={cam}
-            quiet // TEMPORARY (promo): no LIVE / online badges on the Overview tile
             fill // the Overview tile grows with the panel instead of sitting at 16:9
             alert={getAlert(cam.id)}
             isSelected={selected === cam.id}
@@ -779,7 +686,7 @@ export function CameraGrid({ compact = false, isAdmin: isAdminRole = false, jump
   }
 
   const layout = LAYOUTS.find((l) => l.key === layoutKey) ?? LAYOUTS[2];
-  const slots = withPromoTiles(Array.from({ length: layout.tiles }, (_, i) => allCameras[i] ?? null)); // TEMPORARY promo
+  const slots = Array.from({ length: layout.tiles }, (_, i) => allCameras[i] ?? null);
   const activeCount = allCameras.length;
 
   return (
@@ -852,8 +759,7 @@ export function CameraGrid({ compact = false, isAdmin: isAdminRole = false, jump
                   alert={getAlert(cam.id)}
                   isSelected={selected === cam.id}
                   onSelect={() => setSelected(selected === cam.id ? null : cam.id)}
-                  onExpand={cam.promo ? undefined : setExpanded}
-                  quiet // TEMPORARY (promo)
+                  onExpand={setExpanded}
                   fill={!!layout.hero}
                 />
               ) : (

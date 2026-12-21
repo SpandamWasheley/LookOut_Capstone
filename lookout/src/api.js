@@ -71,8 +71,6 @@ export function clearAuth() {
   // Logging out — or a refresh token the server rejected — must not leave a
   // credential behind for the next page load to try again with.
   writeStoredRefresh(null);
-  // TEMPORARY (promo): the stand-in camera clip starts over after a sign-out.
-  try { sessionStorage.removeItem("lookout:promo-clock"); } catch { /* no storage */ }
 }
 
 // Signs out properly: asks the server to blacklist the refresh token, THEN

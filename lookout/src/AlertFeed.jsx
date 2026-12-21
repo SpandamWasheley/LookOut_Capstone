@@ -50,18 +50,6 @@ function formatDateTime(ts) {
 const UNATTENDED_AFTER_MIN = 30;
 const NEW_ALERT_WINDOW_MS = UNATTENDED_AFTER_MIN * 60 * 1000;
 
-// TEMPORARY, for recording promo footage: pins how these alerts are drawn so the
-// picture never changes with the clock. "new" = NEW badge, "danger" = red card
-// with the danger-sign badge (text from PROMO_BADGE), "plain" = normal white
-// card. Delete both tables and the checks that read them to restore the real
-// behaviour.
-const PROMO_STATE = {
-  "ALT-1292": "new", "ALT-1297": "new",
-  "ALT-1294": "danger", "ALT-1293": "danger",
-  "ALT-1298": "plain", "ALT-1299": "plain",
-};
-const PROMO_BADGE = { "ALT-1294": "7 Days", "ALT-1293": "2 Days" };
-
 function isRedCandidate(alert) {
   return alert.status === "active" && alert.level !== "monitoring" && !alert.needsReassignment;
 }
@@ -73,18 +61,11 @@ function ageMs(alert, now) {
 // A negative age means the server clock is ahead of the browser's, which only
 // happens on an alert that has just been filed — still new.
 function isNewAlert(alert, now = Date.now()) {
-  // Promo mode: only the listed alerts are ever NEW; everything else stays plain.
-  if (alert.id in PROMO_STATE) return PROMO_STATE[alert.id] === "new";
-  // Alerts the F8 hotkey files (ALT-1301 and up) are always NEW while unassigned,
-  // whatever clock time they carry.
-  if (Number(String(alert.id).split("-")[1]) >= 1301) return isRedCandidate(alert);
-  // A genuinely fresh alert (under 3 min) is NEW, so a live detection looks live.
-  return isRedCandidate(alert) && ageMs(alert, now) < 3 * 60 * 1000;
+  return isRedCandidate(alert) && ageMs(alert, now) < NEW_ALERT_WINDOW_MS;
 }
 
 function isUnattended(alert, now = Date.now()) {
-  // Promo mode: only the listed alerts are ever unattended; everything else stays plain.
-  return PROMO_STATE[alert.id] === "danger";
+  return isRedCandidate(alert) && ageMs(alert, now) >= NEW_ALERT_WINDOW_MS;
 }
 
 // One shared interval for the whole list (not one timer per card): the
@@ -289,8 +270,8 @@ const OVERVIEW_LABELS = {
 // Sits before the violation name, where it is read first. `flex-shrink-0`
 // because the title beside it truncates and the badge must not be what gives
 // way on a narrow panel.
-function UnattendedBadge({ since, now, pill = false, code }) {
-  const elapsed = PROMO_BADGE[code] ?? formatElapsed(since, now);
+function UnattendedBadge({ since, now, pill = false }) {
+  const elapsed = formatElapsed(since, now);
   // `pill`: the full card's status area, where it must match the
   // Unassigned pill beside it (same size, padding, radius).
   return (
@@ -427,7 +408,7 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0, now, fresh =
 
             {/* Right: chevron */}
             <div className="flex items-center gap-2 flex-shrink-0">
-              {unattended && <UnattendedBadge code={alert.id} since={alert.timestamp} now={now} />}
+              {unattended && <UnattendedBadge since={alert.timestamp} now={now} />}
               {/* Stacked on two lines on the right, like the "7 Days" badge, so
                   it is never clipped by the ID and level pill on row 2. */}
               {flaggedForReassignment && officerCount === 0 && !unattended && (
@@ -469,7 +450,7 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0, now, fresh =
 
             {/* Right: the assignment state (where the "% conf" used to be). */}
             <div className="flex items-center gap-2 flex-shrink-0">
-            {unattended && <UnattendedBadge code={alert.id} since={alert.timestamp} now={now} pill />}
+            {unattended && <UnattendedBadge since={alert.timestamp} now={now} pill />}
             <div className="flex flex-col items-center gap-1 text-center">
               <span key={statusKey} className={`text-[13px] font-semibold px-2 py-0.5 rounded-full ${changedLive ? "lk-pill-pop" : ""}`}
                 style={{ background: assigned ? "rgba(59,130,246,0.12)" : alert.needsReassignment ? "rgba(249,115,22,0.12)" : "rgba(239,68,68,0.10)",
@@ -791,8 +772,7 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, loading 
   };
   // OVERVIEW ONLY (the Violations tab keeps reassigns on top): a brand-new alert
   // is what this panel is for, so it sits above everything, reassigns included.
-  // The pinned demo cards in PROMO_STATE keep their staged order.
-  const isFreshNew = (a) => !(a.id in PROMO_STATE) && isNewAlert(a, now);
+  const isFreshNew = (a) => isNewAlert(a, now);
   const byNewestFirst = (a, b) => {
     const fa = isFreshNew(a), fb = isFreshNew(b);
     if (fa !== fb) return fa ? -1 : 1;

@@ -15,7 +15,7 @@ import { ResidentLog } from "./ResidentLog";
 import { RunDetectionPage } from "./RunDetectionPage";
 import { AboutPage } from "./AboutPage";
 import { useTestingTools } from "./useTestingTools";
-import { getAlerts, getAlertCounts, getCameras, getOfficers, apiFetch } from "./api";
+import { getAlerts, getAlertCounts, getCameras, getOfficers } from "./api";
 
 // `onAlerts` is handed each polled alert list so arrivals can be spotted where
 // they actually arrive — in the response — rather than by an effect trying to
@@ -127,19 +127,6 @@ function AdminDashboard({ user, onLogout }) {
   // while it decides whether the page is allowed to make a sound.
   useEffect(() => armAlertSound(), []);
 
-  // TEMPORARY (promo filming): F8 files one new alert so it pops up on cue.
-  // Admin only. Remove with core/promo_fire.py and its route.
-  useEffect(() => {
-    if (role !== "admin") return undefined;
-    const onKey = (e) => {
-      if (e.key !== "F8" || e.repeat) return;
-      e.preventDefault();
-      apiFetch("/promo/fire/", { method: "POST" }).catch(() => {});
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [role]);
-
   // KPI values come from the counts endpoint (accurate totals, no page cap).
   // Fall back to 0 until the first counts response arrives.
   const alertCount     = counts?.active     ?? 0;
@@ -246,7 +233,10 @@ function AdminDashboard({ user, onLogout }) {
                     <span className="text-sm font-medium" style={{ color: "var(--foreground)" }}>Feeds</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    {/* TEMPORARY (promo): REC indicator hidden. */}
+                    <div className="flex items-center gap-1.5 text-[13px]" style={{ color: "#ef4444" }}>
+                      <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse inline-block" />
+                      REC
+                    </div>
                     <button
                       className="flex items-center gap-1 text-xs hover:cursor-pointer hover:underline"
                       style={{ color: "var(--muted-foreground)" }}

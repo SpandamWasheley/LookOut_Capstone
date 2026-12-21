@@ -2,7 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenRefreshView
 
-from . import promo_fire, views
+from . import views
 
 router = DefaultRouter()
 router.register("zones", views.ZoneViewSet)
@@ -21,7 +21,6 @@ router.register("uploads", views.UploadSessionViewSet, basename="upload")
 urlpatterns = [
     # Kept FIRST and outside the router: the platform's health check must not
     # depend on any of the routing below resolving correctly.
-    path("promo/fire/", promo_fire.promo_fire, name="promo_fire"),  # TEMPORARY (promo)
     path("health/", views.health, name="health"),
     path("auth/login/", views.LoginView.as_view(), name="login"),
     path("auth/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
