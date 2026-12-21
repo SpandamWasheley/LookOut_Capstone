@@ -1,9 +1,10 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Animated, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
-import { duration, radius, space, type as T } from "@/constants/theme";
+import { radius, space, type as T } from "@/constants/theme";
 import { useColors } from "@/hooks/useColors";
 import { Button } from "@/components/ui/Button";
+import { MOTION, motionReduced, settle } from "@/lib/motion";
 
 interface Props {
   visible: boolean;
@@ -51,22 +52,38 @@ export function Dialog({
 }: Props) {
   const c = useColors();
   const enter = useRef(new Animated.Value(0)).current;
+  // The Modal stays mounted for the length of the exit, so the sheet can
+  // actually be seen leaving. `visible` says what the officer asked for;
+  // `mounted` is what is still on screen.
+  const [mounted, setMounted] = useState(visible);
 
   useEffect(() => {
-    // Only on the way in. Modal's own fade handles the exit, and animating
-    // out here would hold the sheet on screen after the officer has answered.
     if (visible) {
+      setMounted(true);
       enter.setValue(0);
       Animated.timing(enter, {
         toValue: 1,
-        duration: duration.sheet,
+        duration: motionReduced() ? 0 : MOTION.enter,
+        easing: settle,
         useNativeDriver: true,
       }).start();
+    } else if (mounted) {
+      Animated.timing(enter, {
+        toValue: 0,
+        duration: motionReduced() ? 0 : MOTION.exit,
+        easing: settle,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) setMounted(false);
+      });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, enter]);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal visible={mounted} transparent animationType="none" onRequestClose={onCancel}>
+      {/* The dim is its own layer so it can fade on its own, under the sheet. */}
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dim, { opacity: enter }]} />
       {/* Tapping the scrim cancels — the same answer the back button gives,
           so neither can be mistaken for confirming. */}
       <Pressable style={styles.scrim} onPress={loading ? undefined : onCancel} accessibilityLabel="Close">
@@ -76,7 +93,8 @@ export function Dialog({
             maxWidth: 420,
             opacity: enter,
             transform: [
-              { scale: enter.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) },
+              { translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) },
+              { scale: enter.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) },
             ],
           }}
         >
@@ -114,9 +132,9 @@ export function Dialog({
 }
 
 const styles = StyleSheet.create({
+  dim: { backgroundColor: "rgba(11, 30, 44, 0.55)" },
   scrim: {
     flex: 1,
-    backgroundColor: "rgba(11, 30, 44, 0.55)",
     alignItems: "center",
     justifyContent: "center",
     padding: space.xl,

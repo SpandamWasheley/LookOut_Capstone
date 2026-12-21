@@ -5,6 +5,8 @@
 /* ── Light (default) ──────────────────────────────────────────────────────── */
 :root {
   --font-size: 16px;
+  --brand-tile: #ede7dc;
+  --brand-tile-ring: rgba(11, 84, 113, 0.18);
 
   /* surfaces */
   --background: #f6f0e7;
@@ -127,53 +129,55 @@
 
 /* ── Dark ─────────────────────────────────────────────────────────────────── */
 .dark {
-  --background: #0c1820;
-  --foreground: #f6f0e7;
-  --card: #0f2030;
-  --card-foreground: #f6f0e7;
-  --popover: #0f2030;
-  --popover-foreground: #f6f0e7;
+  /* The officer app's dark ground: zinc, not navy. Foreground and the primary
+     action are white; beige belongs to light mode only. */
+  --background: #18181b;
+  --foreground: #f4f4f5;
+  --card: #232327;
+  --card-foreground: #f4f4f5;
+  --popover: #232327;
+  --popover-foreground: #f4f4f5;
 
-  --primary: #85b7d6;
-  --primary-foreground: #0b1a22;
-  --secondary: #152a3a;
-  --secondary-foreground: #85b7d6;
-  --muted: #112030;
-  --muted-foreground: #797c82;
-  --accent: #0b5471;
-  --accent-foreground: #f6f0e7;
+  --primary: #ffffff;
+  --primary-foreground: #18181b;
+  --secondary: #2c2c31;
+  --secondary-foreground: #f4f4f5;
+  --muted: #1f1f23;
+  --muted-foreground: #a1a1aa;
+  --accent: #194756;
+  --accent-foreground: #ffffff;
 
   --destructive: #ef4444;
   --destructive-foreground: #ffffff;
 
-  --border: rgba(133, 183, 214, 0.1);
-  --input: #152a3a;
-  --input-background: #152a3a;
-  --switch-background: #1e3a5f;
-  --ring: rgba(133, 183, 214, 0.4);
+  --border: #323238;
+  --input: #121215;
+  --input-background: #121215;
+  --switch-background: #3a3a41;
+  --ring: rgba(255, 255, 255, 0.3);
 
-  --chart-1: #85b7d6;
+  --chart-1: #ffffff;
   --chart-2: #ef4444;
   --chart-3: #3b82f6;
   --chart-4: #10b981;
   --chart-5: #8b5cf6;
 
-  --sidebar: #090f18;
-  --sidebar-foreground: #797c82;
-  --sidebar-primary: #85b7d6;
-  --sidebar-primary-foreground: #090f18;
-  --sidebar-accent: #152a3a;
-  --sidebar-accent-foreground: #f6f0e7;
-  --sidebar-border: rgba(133, 183, 214, 0.08);
-  --sidebar-ring: rgba(133, 183, 214, 0.4);
+  --sidebar: #121215;
+  --sidebar-foreground: #a1a1aa;
+  --sidebar-primary: #ffffff;
+  --sidebar-primary-foreground: #18181b;
+  --sidebar-accent: #2c2c31;
+  --sidebar-accent-foreground: #f4f4f5;
+  --sidebar-border: #26262b;
+  --sidebar-ring: rgba(255, 255, 255, 0.3);
 
-  --text-base: #f6f0e7;
-  --text-soft: #85b7d6;
-  --text-muted: #797c82;
-  --surface-raised: #0f2030;
+  --text-base: #f4f4f5;
+  --text-soft: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --surface-raised: #232327;
+  --brand-tile: #194756;
+  --brand-tile-ring: rgba(255, 255, 255, 0.1);
 
-  /* violation-type chips (Violator Log) — see the light block above for why
-     smoking is smoke blue (not gray) and theft is rust (not red). */
   --violation-smoking-bg: #6b8cae33;
   --violation-smoking-text: #bcd0e4;
   --violation-smoking-border: #6b8cae59;

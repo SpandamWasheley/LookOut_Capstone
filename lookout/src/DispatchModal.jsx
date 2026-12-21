@@ -229,7 +229,7 @@ export function DispatchModal({ alert, officers, alerts, onAssign, onClose, onBa
         {/* Confirmation overlay */}
         {confirming && (
           <div className="absolute inset-0 z-10 flex items-end rounded-2xl overflow-hidden"
-            style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}>
+            style={{ background: "rgba(0,0,0,0.72)" }}>
             <div className="w-full px-5 py-5 space-y-3"
               style={{ background: "var(--card)", borderTop: "1px solid var(--border)" }}>
               <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>

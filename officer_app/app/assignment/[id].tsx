@@ -1,3 +1,4 @@
+import * as ImagePicker from "expo-image-picker";
 import { Feather } from "@expo/vector-icons";
 import { useEvent } from "expo";
 import { File, Paths } from "expo-file-system";
@@ -332,7 +333,7 @@ const UnderlineInput = React.forwardRef<TextInput, UnderlineInputProps>(function
         ref={ref}
         style={[
           cfStyles.underlineInput,
-          { color: c.foreground, borderBottomColor: focused ? c.accent : c.border, borderBottomWidth: focused ? 2 : 1 },
+          { color: c.foreground, backgroundColor: c.background, borderColor: focused ? c.foreground : c.border },
           style,
         ]}
         placeholder={example ? `Ex. ${example}` : required ? "Required" : "Optional"}
@@ -406,6 +407,22 @@ function ResolveModal({
   // Typed from the paper ticket, never generated. Optional until a ticket exists.
   const [ticketNo, setTicketNo] = useState("");
   const [ticketError, setTicketError] = useState("");
+  const pickTicketPhoto = async (camera: boolean) => {
+    try {
+      const perm = camera
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) { setTicketError(camera ? "Camera permission is needed to take a photo." : "Photo access is needed to choose a picture."); return; }
+      const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ["images"], quality: 0.7 };
+      const res = camera ? await ImagePicker.launchCameraAsync(opts) : await ImagePicker.launchImageLibraryAsync(opts);
+      if (!res.canceled && res.assets[0]) {
+        setTicketPhoto({ uri: res.assets[0].uri, mimeType: res.assets[0].mimeType });
+        setTicketError("");
+      }
+    } catch {
+      setTicketError("Couldn't open the camera. Try again.");
+    }
+  };
   const [ticketPhoto, setTicketPhoto] = useState<{ uri: string; mimeType?: string | null } | null>(null);
   const [carriedBarangay, setCarriedBarangay] = useState(false);
   const [notes, setNotes] = useState("");
@@ -715,7 +732,7 @@ function ResolveModal({
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <KeyboardAvoidingView style={rStyles.backdrop} behavior={Platform.OS === "ios" ? "padding" : "height"}>
         <Pressable style={rStyles.overlay} onPress={onClose} />
-        <View style={[rStyles.sheet, { backgroundColor: c.card, borderColor: c.border, height: windowHeight * 0.92 }]}>
+        <View style={[rStyles.sheet, { backgroundColor: c.background, borderColor: c.border, height: windowHeight * 0.92 }]}>
           <View style={[rStyles.handle, { backgroundColor: c.border }]} />
 
           <View style={rStyles.header}>
@@ -724,12 +741,12 @@ function ResolveModal({
             </View>
             <View style={{ flex: 1 }}>
               <Text style={[rStyles.title, { color: c.foreground }]}>
-                {editing ? "Edit Record File" : "Confirm Resolution"}
+                {editing ? "Edit Record File" : "File Resolution"}
               </Text>
               <Text style={[rStyles.subtitle, { color: c.mutedForeground }]}>
                 {editing
                   ? `Correcting ${editing.violator_name}`
-                  : "File a record file for this scene"}
+                  : `${officerName || "Officer"} · Tetuan (violation site) · ${formatDate(assignment.dispatchedAt)}`}
               </Text>
             </View>
             <Pressable
@@ -790,37 +807,35 @@ function ResolveModal({
               </FiledBanner>
             )}
 
-            <Text style={[cfStyles.lockedLine, { color: c.mutedForeground }]}>
-              {officerName || "Officer"} · Tetuan (violation site) · {formatDate(assignment.dispatchedAt)}
-            </Text>
-
             <Text style={[cfStyles.sectionLabel, { color: c.foreground }]}>Violation types</Text>
             {typesLoading ? (
               <View style={{ marginVertical: 12, alignItems: "center" }}>
                 <Spinner label="Loading violation types" />
               </View>
-            ) : !typesExpanded ? (
-              <View>
-                {violationTypes
-                  .filter((t) => selectedTypeIds.has(t.id))
-                  .map((t) => (
-                    <View key={t.id} style={[cfStyles.confirmedTypeRow, { backgroundColor: `${t.color}18`, borderColor: t.color }]}>
-                      <ViolationIcon icon={t.icon} size={16} color={t.color} />
-                      <Text style={[cfStyles.typeLabel, { color: t.color }]}>{displayLabel(t)}</Text>
-                      <Feather name="check" size={15} color={t.color} style={{ marginLeft: "auto" }} />
-                    </View>
-                  ))}
-                <Pressable
-                  onPress={() => setTypesExpanded(true)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Add another violation type"
-                  style={cfStyles.addAnotherLink}
-                >
-                  <Feather name="plus" size={13} color={c.info} />
-                  <Text style={[cfStyles.addAnotherLinkText, { color: c.info }]}>Add another violation</Text>
-                </Pressable>
-              </View>
             ) : (
+              <Pressable
+                onPress={() => setTypesExpanded((v) => !v)}
+                accessibilityRole="button"
+                accessibilityLabel="Choose violation types"
+                accessibilityState={{ expanded: typesExpanded }}
+                style={[cfStyles.underlineInput, cfStyles.underlinePicker, { borderColor: c.border, backgroundColor: c.card, minHeight: 52 }]}
+              >
+                <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {violationTypes.filter((t) => selectedTypeIds.has(t.id)).length === 0 ? (
+                    <Text style={{ color: c.mutedForeground, fontSize: 14 }}>Select violation types</Text>
+                  ) : (
+                    violationTypes.filter((t) => selectedTypeIds.has(t.id)).map((t) => (
+                      <View key={t.id} style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: `${t.color}22` }}>
+                        <ViolationIcon code={t.code} icon={t.icon} size={12} color={t.color} />
+                        <Text style={{ color: t.color, fontSize: 12, fontFamily: "Inter_700Bold" }}>{displayLabel(t)}</Text>
+                      </View>
+                    ))
+                  )}
+                </View>
+                <Feather name={typesExpanded ? "chevron-up" : "chevron-down"} size={16} color={c.mutedForeground} />
+              </Pressable>
+            )}
+            {!typesLoading && typesExpanded && (
               <View style={cfStyles.typeGrid}>
                 {violationTypes.map((t) => {
                   const checked = selectedTypeIds.has(t.id);
@@ -840,7 +855,7 @@ function ResolveModal({
                         },
                       ]}
                     >
-                      <ViolationIcon icon={t.icon} size={18} color={checked ? t.color : c.mutedForeground} />
+                      <ViolationIcon code={t.code} icon={t.icon} size={18} color={checked ? t.color : c.mutedForeground} />
                       <Text style={[cfStyles.typeLabel, { color: checked ? t.color : c.foreground }]}>{displayLabel(t)}</Text>
                       {checked && <Feather name="check" size={16} color={t.color} style={{ marginLeft: "auto" }} />}
                     </Pressable>
@@ -849,7 +864,8 @@ function ResolveModal({
               </View>
             )}
 
-            <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Ticket</Text>
+            <View style={[cfStyles.formCard, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Text style={[cfStyles.sectionLabel, { color: c.foreground }]}>Ticket</Text>
             <UnderlineInput
               label="Ticket no. (optional)"
               example="2026-001234"
@@ -862,11 +878,41 @@ function ResolveModal({
               style={{ fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) }}
             />
             {!!ticketError && <Text style={[cfStyles.errorText, { color: c.destructive }]}>{ticketError}</Text>}
+            <View style={{ marginTop: 12 }}>
+              {ticketPhoto ? (
+                <View>
+                  <Image source={{ uri: ticketPhoto.uri }} style={{ width: "100%", height: 180, borderRadius: 14 }} contentFit="cover" />
+                  <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
+                    <Pressable onPress={() => pickTicketPhoto(true)} style={[cfStyles.photoBtn, { borderColor: c.border }]}>
+                      <Feather name="camera" size={14} color={c.foreground} />
+                      <Text style={{ color: c.foreground, fontSize: 13, fontFamily: "Inter_600SemiBold" }}>Retake</Text>
+                    </Pressable>
+                    <Pressable onPress={() => setTicketPhoto(null)} style={[cfStyles.photoBtn, { borderColor: c.border }]}>
+                      <Feather name="trash-2" size={14} color={c.destructive} />
+                      <Text style={{ color: c.destructive, fontSize: 13, fontFamily: "Inter_600SemiBold" }}>Remove</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Pressable onPress={() => pickTicketPhoto(true)} style={[cfStyles.photoBtn, { borderColor: c.border, borderStyle: "dashed" }]}>
+                    <Feather name="camera" size={15} color={c.foreground} />
+                    <Text style={{ color: c.foreground, fontSize: 13, fontFamily: "Inter_600SemiBold" }}>Take photo</Text>
+                  </Pressable>
+                  <Pressable onPress={() => pickTicketPhoto(false)} style={[cfStyles.photoBtn, { borderColor: c.border, borderStyle: "dashed" }]}>
+                    <Feather name="image" size={15} color={c.foreground} />
+                    <Text style={{ color: c.foreground, fontSize: 13, fontFamily: "Inter_600SemiBold" }}>Choose</Text>
+                  </Pressable>
+                </View>
+              )}
+            </View>
             {!ticketNo.trim() && (
               <Text style={{ color: c.mutedForeground, fontSize: 12, marginTop: 4 }}>No ticket yet — type the number printed on the paper ticket once it is issued.</Text>
             )}
+            </View>
 
-            <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Violator name</Text>
+            <View style={[cfStyles.formCard, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Text style={[cfStyles.sectionLabel, { color: c.foreground }]}>Violator name</Text>
             <UnderlineInput label="First name" required example="Mathew" value={firstName} onChangeText={setFirstName} />
             <UnderlineInput label="Middle name" example="Santos" value={middleName} onChangeText={setMiddleName} />
             <UnderlineInput label="Last name" required example="Reyes" ref={lastNameRef} value={lastName} onChangeText={setLastName} />
@@ -874,7 +920,7 @@ function ResolveModal({
               <Text style={[cfStyles.fieldLabel, { color: c.mutedForeground }]}>Suffix</Text>
               <Pressable
                 onPress={() => setSuffixSheetVisible(true)}
-                style={[cfStyles.underlineInput, cfStyles.underlinePicker, { borderBottomColor: c.border }]}
+                style={[cfStyles.underlineInput, cfStyles.underlinePicker, { borderColor: c.border, backgroundColor: c.background }]}
                 accessibilityRole="button"
                 accessibilityLabel="Select suffix"
               >
@@ -884,8 +930,10 @@ function ResolveModal({
                 <Feather name="chevron-down" size={16} color={c.mutedForeground} />
               </Pressable>
             </View>
+            </View>
 
-            <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Violator&apos;s phone number</Text>
+            <View style={[cfStyles.formCard, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Text style={[cfStyles.sectionLabel, { color: c.foreground }]}>Violator&apos;s phone number</Text>
             <UnderlineInput
               label="Phone number (optional)"
               example="0917 123 4567"
@@ -899,7 +947,7 @@ function ResolveModal({
             <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Violator&apos;s home barangay</Text>
             <Pressable
               onPress={() => setBarangaySheetVisible(true)}
-              style={[cfStyles.underlineInput, cfStyles.underlinePicker, { borderBottomColor: c.border }]}
+              style={[cfStyles.underlineInput, cfStyles.underlinePicker, { borderColor: c.border, backgroundColor: c.background }]}
               accessibilityRole="button"
               accessibilityLabel="Select violator's home barangay"
             >
@@ -914,8 +962,10 @@ function ResolveModal({
               )}
               <Feather name="chevron-right" size={16} color={c.mutedForeground} />
             </Pressable>
+            </View>
 
-            <Text style={[cfStyles.sectionLabel, { color: c.foreground, marginTop: 18 }]}>Notes (optional)</Text>
+            <View style={[cfStyles.formCard, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Text style={[cfStyles.sectionLabel, { color: c.foreground }]}>Notes (optional)</Text>
             <TextInput
               style={[cfStyles.notesInput, { color: c.foreground, borderColor: c.border, backgroundColor: c.muted }]}
               placeholder="e.g. two others fled on approach"
@@ -926,6 +976,7 @@ function ResolveModal({
               numberOfLines={3}
               textAlignVertical="top"
             />
+            </View>
 
             {!!formError && <Text style={[cfStyles.errorText, { color: c.destructive }]}>{formError}</Text>}
 
@@ -958,16 +1009,16 @@ function ResolveModal({
                   ? "Save and finish, resolving this assignment"
                   : "Finish without another violator, resolving this assignment"}
               style={[cfStyles.primaryBtn, {
-                backgroundColor: c.primary,
+                backgroundColor: c.success,
                 opacity: !canSubmit && !canFinishWithoutFiling ? 0.5 : 1,
               }]}
             >
               {submitting ? (
-                <Spinner size={18} color={c.primaryForeground} track={c.primaryForeground + "33"} />
+                <Spinner size={18} color="#ffffff" track="rgba(255,255,255,0.3)" />
               ) : (
                 <>
-                  <Feather name={editing ? "save" : "check-circle"} size={16} color={c.primaryForeground} />
-                  <Text style={[cfStyles.primaryBtnText, { color: c.primaryForeground }]}>
+                  <Feather name={editing ? "save" : "check-circle"} size={16} color="#ffffff" />
+                  <Text style={[cfStyles.primaryBtnText, { color: "#ffffff" }]}>
                     {editing
                       ? "Save changes"
                       : canSubmit
@@ -1125,7 +1176,7 @@ function ResolveModal({
                       .filter((t) => previousCitation.violations.includes(t.id))
                       .map((t) => (
                         <View key={t.id} style={[cfStyles.confirmedTypeRow, { backgroundColor: `${t.color}18`, borderColor: t.color }]}>
-                          <ViolationIcon icon={t.icon} size={15} color={t.color} />
+                          <ViolationIcon code={t.code} icon={t.icon} size={15} color={t.color} />
                           <Text style={[cfStyles.typeLabel, { color: t.color, fontSize: 14 }]}>{displayLabel(t)}</Text>
                         </View>
                       ))}
@@ -1291,6 +1342,7 @@ function RecordingPlayer({
   camera,
   zone,
   timestamp,
+  onBack,
 }: {
   imageUrl: string;
   videoUrl: string;
@@ -1298,8 +1350,12 @@ function RecordingPlayer({
   camera: string | null;
   zone: string;
   timestamp: string;
+  /** Given, the player runs edge to edge at the top of the page with the back
+   *  button, REC badge and save button drawn over the picture. */
+  onBack?: () => void;
 }) {
   const c = useColors();
+  const insets = useSafeAreaInsets();
   const hasVideo = !!videoUrl;
   const [fullscreen, setFullscreen] = useState(false);
   const [fetchFailed, setFetchFailed] = useState(false);
@@ -1415,9 +1471,17 @@ function RecordingPlayer({
   const showUnavailable = !hasVideo || fetchFailed;
   const showPlayer = hasVideo && !fetchFailed;
 
+  const edge = !fullscreen && !!onBack;
+
   const content = (
     <>
-      <View style={[rpStyles.imageBox, fullscreen && rpStyles.imageBoxFullscreen]}>
+      <View
+        style={[
+          rpStyles.imageBox,
+          edge && { aspectRatio: undefined, height: 210, borderRadius: 24, overflow: "hidden" },
+          fullscreen && rpStyles.imageBoxFullscreen,
+        ]}
+      >
         <Image source={imageSource} style={[rpStyles.image, { opacity: frameRendered ? 0 : 1 }]} contentFit="cover" />
         {showPlayer && (
           <VideoView
@@ -1445,18 +1509,59 @@ function RecordingPlayer({
             )}
           </View>
         )}
-        <View style={rpStyles.topOverlay}>
-          <View style={rpStyles.recRow}>
-            <View style={rpStyles.recBadge}>
-              <Text style={rpStyles.recText}>● REC</Text>
+        {edge ? (
+          <>
+            <View style={[rpStyles.edgeTop, { paddingTop: 12, justifyContent: "flex-end" }]}>
+              <Pressable
+                onPress={handleSaveClip}
+                disabled={!hasVideo || saving}
+                style={[rpStyles.roundBtn, !hasVideo && { opacity: 0.4 }]}
+                accessibilityLabel="Save clip"
+                hitSlop={6}
+              >
+                {saving ? <Spinner size={16} color="#fff" label="Saving clip" /> : <Feather name="download" size={16} color="#fff" />}
+              </Pressable>
             </View>
-            <Text style={rpStyles.overlayMono}>{camera ?? "—"}</Text>
-          </View>
-          <Text style={rpStyles.overlayMono}>{formatDate(timestamp)}</Text>
-        </View>
-        {!!zone && <Text style={rpStyles.zoneLabel}>{zone}</Text>}
+            {showPlayer && (
+              <Pressable onPress={togglePlay} style={rpStyles.bigPlay} accessibilityLabel={isPlaying ? "Pause" : "Play"}>
+                <Feather name={isPlaying ? "pause" : "play"} size={24} color="#18181b" style={isPlaying ? undefined : { marginLeft: 3 }} />
+              </Pressable>
+            )}
+            <View style={rpStyles.edgeBottom}>
+              <Pressable
+                onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}
+                onPress={(e) => { if (showPlayer && trackWidth > 0) seekToRatio(e.nativeEvent.locationX / trackWidth); }}
+                style={rpStyles.edgeTrack}
+                hitSlop={{ top: 10, bottom: 10 }}
+              >
+                <View style={[rpStyles.edgeFill, { width: `${pct}%` }]} />
+              </Pressable>
+              <View style={rpStyles.edgeTimes}>
+                <Text style={rpStyles.edgeTime}>{fmtSec(currentTime)} / {fmtSec(duration)}</Text>
+                {!!saveError && <Text style={rpStyles.edgeError} numberOfLines={1}>{saveError}</Text>}
+                {saveSuccess && <Text style={rpStyles.edgeOk}>Saved to gallery</Text>}
+                <Pressable onPress={() => setFullscreen(true)} hitSlop={8} accessibilityLabel="Fullscreen">
+                  <Feather name="maximize" size={14} color="rgba(255,255,255,0.85)" />
+                </Pressable>
+              </View>
+            </View>
+          </>
+        ) : (
+          <>
+            <View style={rpStyles.topOverlay}>
+              <View style={rpStyles.recRow}>
+                <View style={rpStyles.recBadge}>
+                  <Text style={rpStyles.recText}>● REC</Text>
+                </View>
+                <Text style={rpStyles.overlayMono}>{camera ?? "—"}</Text>
+              </View>
+              <Text style={rpStyles.overlayMono}>{formatDate(timestamp)}</Text>
+            </View>
+            {!!zone && <Text style={rpStyles.zoneLabel}>{zone}</Text>}
+          </>
+        )}
       </View>
-      <View style={[rpStyles.controls, { backgroundColor: c.card }]}>
+      {!edge && <View style={[rpStyles.controls, { backgroundColor: c.card }]}>
         <Pressable
           onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}
           onPress={(e) => { if (showPlayer && trackWidth > 0) seekToRatio(e.nativeEvent.locationX / trackWidth); }}
@@ -1492,7 +1597,7 @@ function RecordingPlayer({
         </View>
         {!!saveError && <Text style={rpStyles.saveErrorText}>{saveError}</Text>}
         {saveSuccess && <Text style={rpStyles.saveSuccessText}>Saved to gallery</Text>}
-      </View>
+      </View>}
     </>
   );
 
@@ -1506,7 +1611,7 @@ function RecordingPlayer({
     );
   }
 
-  return <View style={rpStyles.wrap}>{content}</View>;
+  return <View style={edge ? { paddingHorizontal: 20 } : rpStyles.wrap}>{content}</View>;
 }
 
 const rpStyles = StyleSheet.create({
@@ -1536,6 +1641,19 @@ const rpStyles = StyleSheet.create({
   timeText: { fontSize: 11, fontFamily: "Inter_500Medium" },
   saveClipBtn: { flexDirection: "row", alignItems: "center", gap: 4 },
   saveClipText: { fontSize: 11, fontFamily: "Inter_500Medium" },
+  edgeTop: { position: "absolute", top: 0, left: 0, right: 0, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16 },
+  roundBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
+  recPill: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "55%", paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: "rgba(0,0,0,0.45)" },
+  recDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: "#f43f5e" },
+  recPillText: { color: "#fff", fontSize: 11, fontFamily: "Inter_700Bold", letterSpacing: 0.3 },
+  bigPlay: { position: "absolute", alignSelf: "center", top: "50%", marginTop: -4, width: 56, height: 56, borderRadius: 28, backgroundColor: "rgba(255,255,255,0.92)", alignItems: "center", justifyContent: "center" },
+  edgeBottom: { position: "absolute", left: 16, right: 16, bottom: 12, gap: 6 },
+  edgeTrack: { height: 6, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.25)", overflow: "hidden" },
+  edgeFill: { height: "100%", borderRadius: 3, backgroundColor: "#fff" },
+  edgeTimes: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  edgeTime: { color: "rgba(255,255,255,0.8)", fontSize: 11, fontFamily: "Inter_600SemiBold" },
+  edgeError: { flex: 1, color: "#fca5a5", fontSize: 11, fontFamily: "Inter_500Medium" },
+  edgeOk: { flex: 1, color: "#6ee7b7", fontSize: 11, fontFamily: "Inter_500Medium" },
   fullscreenBackdrop: { flex: 1, backgroundColor: "#000", justifyContent: "center" },
   // Explicit black here too (not just the backdrop) so nothing between the
   // video's own letterbox and the Modal's edge can show var(--card)/white
@@ -1559,6 +1677,7 @@ export default function AssignmentDetailScreen() {
   const [busy, setBusy] = useState(false);
   const [showAllOfficers, setShowAllOfficers] = useState(false);
   const [tip, setTip] = useState<"status" | "object" | null>(null);
+  const [dtab, setDtab] = useState<"details" | "ai" | "assigned">("details");
   const [citationsForAlert, setCitationsForAlert] = useState<api.ApiCitation[]>([]);
   // The citation the sheet is correcting, or null when filing a new one.
   const [editingCitation, setEditingCitation] = useState<api.ApiCitation | null>(null);
@@ -1654,274 +1773,339 @@ export default function AssignmentDetailScreen() {
     }
   };
 
+  // The AI checker's verdict as one word for the Info tiles. Never changes the
+  // official Status; absent entirely for a violation with no checker.
+  const aiCheck = assignment.ai
+    ? assignment.ai.state === "done"
+      ? assignment.ai.badge.code === "supports"
+        ? { text: "Agrees", color: c.closed }
+        : { text: "Disagrees", color: c.scheme === "dark" ? "#f59e0b" : "#b45309" }
+      : { text: assignment.ai.state === "pending" ? "Checking" : "—", color: c.mutedForeground }
+    : null;
+
+  const tabs: { key: "details" | "ai" | "assigned"; label: string }[] = [
+    { key: "details", label: "Details" },
+    ...(assignment.ai ? [{ key: "ai" as const, label: "AI context" }] : []),
+    { key: "assigned", label: "Assigned" },
+  ];
+  const activeTab = tabs.some((t) => t.key === dtab) ? dtab : "details";
+  const hasMedia = !!assignment.imageUrl || !!assignment.videoUrl;
+  const initialsOf = (name: string) =>
+    name.split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+
   return (
     <View style={[styles.root, { backgroundColor: c.background }]}>
-      <View
-        style={[
-          styles.topBar,
-          { backgroundColor: c.card, borderBottomColor: c.border, paddingTop: insets.top + (Platform.OS === "web" ? 20 : 10) },
-        ]}
-      >
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
-          <Feather name="arrow-left" size={22} color={c.foreground} />
-        </Pressable>
-        <Text style={[styles.topBarTitle, { color: c.foreground }]}>Assignment</Text>
-        <View style={[styles.statusPillTop, { borderColor: statusColor }]}>
-          <Text style={[styles.statusPillText, { color: statusColor }]}>{statusLabel}</Text>
-        </View>
-      </View>
-
       <AutoScrollView
-        style={{ backgroundColor: c.card }}
-        contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + (Platform.OS === "web" ? 34 : 24) }]}
+        contentContainerStyle={{ paddingBottom: insets.bottom + (canAct ? 104 : 32) }}
         bounces={false}
         overScrollMode="never"
       >
-        <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
-          <View style={styles.violationHeader}>
-            <View style={[styles.iconCircle, { backgroundColor: `${assignment.violationType.color}22` }]}>
-              <ViolationIcon icon={assignment.violationType.icon} size={26} color={assignment.violationType.color} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.violationType, { color: c.foreground }]}>{assignment.violationType.label}</Text>
-              <Text style={[styles.codeText, { color: c.mutedForeground }]}>{assignment.code}</Text>
-            </View>
-          </View>
+        <View style={[styles.pageHeader, { paddingTop: insets.top + 8, borderBottomColor: c.border }]}>
+          <Pressable
+            onPress={() => router.back()}
+            accessibilityLabel="Back"
+            style={[styles.rowIcon, { backgroundColor: c.card, borderWidth: 1, borderColor: c.border, borderRadius: 18 }]}
+          >
+            <Feather name="chevron-left" size={20} color={c.foreground} />
+          </Pressable>
+          <Text style={{ color: c.foreground, fontSize: 15, fontFamily: "PlusJakartaSans_700Bold" }}>Alert Details</Text>
+          <View style={{ width: 36 }} />
         </View>
-
-        {/* Closing banner: who dismissed / resolved it, when, and why */}
-        {isClosed && (
-          <View style={[styles.closedBanner, {
-            backgroundColor: assignment.status === "acknowledged" ? "rgba(244,63,94,0.10)" : "rgba(16,185,129,0.10)",
-            borderColor: assignment.status === "acknowledged" ? "rgba(244,63,94,0.35)" : "rgba(16,185,129,0.4)",
-          }]}>
-            <Feather
-              name={assignment.status === "acknowledged" ? "x" : "check"}
-              size={15}
-              color={assignment.status === "acknowledged" ? "#e11d48" : "#059669"}
-              style={{ marginTop: 3 }}
+        {hasMedia && (
+          <View style={{ paddingTop: 16 }}>
+            <RecordingPlayer
+              imageUrl={assignment.imageUrl}
+              videoUrl={assignment.videoUrl}
+              code={assignment.code}
+              camera={assignment.cameraCode}
+              zone={assignment.location}
+              timestamp={assignment.dispatchedAt}
+              onBack={() => router.back()}
             />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.closedTitle, { color: c.foreground }]}>
-                {assignment.status === "acknowledged" ? "Dismissed" : "Resolved"}
+          </View>
+        )}
+
+        <View style={{ paddingHorizontal: 20, paddingTop: 16, gap: 16 }}>
+          <View>
+            <View style={styles.metaRow}>
+              <Text style={[styles.infoLabel, { color: c.mutedForeground, flex: 1 }]} numberOfLines={1}>
+                <Text style={{ color: c.foreground, fontFamily: "Inter_700Bold" }}>{assignment.code}</Text>
+                {`  ·  ${formatDate(assignment.dispatchedAt)}`}
               </Text>
-              {(!!assignment.reviewedBy || !!assignment.reviewedAt) && (
-                <Text style={[styles.closedMeta, { color: c.mutedForeground }]}>
-                  {[assignment.reviewedBy ? `by ${assignment.reviewedBy}` : "",
-                    assignment.reviewedAt ? formatDate(assignment.reviewedAt) : ""].filter(Boolean).join(" · ")}
-                </Text>
-              )}
-              <Text style={[styles.closedBody, { color: c.foreground }]}>
-                {assignment.status === "acknowledged"
-                  ? (assignment.notes || "No reason provided.")
-                  : (assignment.citationIssued ? "Record file filed" : "No record file")}
-              </Text>
-            </View>
-          </View>
-        )}
-
-        {/* Recording — evidence clip captured at the moment of detection */}
-        {(!!assignment.imageUrl || !!assignment.videoUrl) && (
-          <RecordingPlayer
-            imageUrl={assignment.imageUrl}
-            videoUrl={assignment.videoUrl}
-            code={assignment.code}
-            camera={assignment.cameraCode}
-            zone={assignment.location}
-            timestamp={assignment.dispatchedAt}
-          />
-        )}
-
-        <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
-          <Text style={[styles.description, { color: c.foreground }]}>{assignment.description}</Text>
-        </View>
-
-        <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
-          <Text style={[styles.cardLabel, { color: c.foreground }]}>Location</Text>
-          <View style={[styles.infoRow, { borderBottomColor: c.border, borderBottomWidth: 0, paddingBottom: 0 }]}>
-            <Feather name="map-pin" size={15} color={c.mutedForeground} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>Zone / Camera</Text>
-              <Text style={[styles.infoValue, { color: c.foreground }]}>{assignment.location}</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Status and Object confidence, side by side. The Status is a word, never a number; the
-            evidence behind it is under Details. Tap the (i) for what each one means. */}
-        <View style={{ flexDirection: "row", gap: 10 }}>
-          <View style={[styles.card, { flex: 1, backgroundColor: c.card, borderColor: c.border }]}>
-            <View style={styles.cardTitleRow}>
-              <Text style={[styles.cardLabel, { color: c.foreground }]}>Status</Text>
-              <Pressable onPress={() => setTip(tip === "status" ? null : "status")} hitSlop={8}>
-                <Feather name="info" size={13} color={c.mutedForeground} />
-              </Pressable>
-            </View>
-            <View style={{ marginTop: 6, flexDirection: "row" }}>
-              <LevelPill label={assignment.levelLabel} />
-            </View>
-          </View>
-          <View style={[styles.card, { flex: 1, backgroundColor: c.card, borderColor: c.border }]}>
-            <View style={styles.cardTitleRow}>
-              <Text style={[styles.cardLabel, { color: c.foreground }]}>Object confidence</Text>
-              <Pressable onPress={() => setTip(tip === "object" ? null : "object")} hitSlop={8}>
-                <Feather name="info" size={13} color={c.mutedForeground} />
-              </Pressable>
-            </View>
-            <Text style={[styles.bigValue, { color: assignment.objectConfidence != null ? assignment.violationType.color : c.foreground }]}>
-              {assignment.objectConfidence != null ? `${Math.round(assignment.objectConfidence * 100)}% conf` : "—"}
-            </Text>
-          </View>
-        </View>
-
-        {tip && (
-          <View style={[styles.card, { backgroundColor: c.card, borderColor: c.foreground }]}>
-            <Text style={[styles.evidenceText, { color: c.foreground }]}>
-              {tip === "status"
-                ? "Shows how strongly the detected evidence points to a violation. It's based only on what the system detected (objects, movement, duration, and time), not on the AI.\n\nMonitoring: An object or indicator linked to a violation was identified or noticed. Watch the scene.\nPossible: Some signs of a violation, but not enough to be sure. Review the alert before acting.\nLikely: Strong evidence of a violation. Review and respond."
-                : "How certain the YOLOv8 model detected the respective object of the violation."}
-            </Text>
-          </View>
-        )}
-
-        {/* AI context: what a local vision model saw. Marked AI-generated, dashed border. It
-            never changes the Status above.
-
-            Absent entirely for a violation with no checker (parking): the server sends
-            null rather than an "unavailable" payload, so there is no card to draw. */}
-        {assignment.ai && <View style={[styles.card, styles.aiCard, { backgroundColor: c.card, borderColor: c.border }]}>
-          <View style={styles.aiHeader}>
-            <Text style={[styles.cardLabel, { color: c.foreground }]}>AI context</Text>
-            <Text style={[styles.aiNote, { color: c.mutedForeground }]}>AI-generated · may be wrong</Text>
-          </View>
-          {assignment.ai?.state === "done" ? (
-            <>
-              <View style={[styles.aiPill, { backgroundColor: assignment.ai.badge.code === "ordinary" ? "rgba(245,158,11,0.16)" : assignment.ai.badge.code === "supports" ? "rgba(16,185,129,0.14)" : "rgba(100,116,139,0.14)" }]}>
-                <Text style={[styles.aiPillText, { color: assignment.ai.badge.code === "ordinary" ? "#b45309" : assignment.ai.badge.code === "supports" ? "#047857" : c.mutedForeground }]}>
-                  {assignment.ai.badge.text}
-                  {assignment.ai.confidence ? ` · ${assignment.ai.confidence} confidence` : ""}
-                </Text>
+              <View style={[styles.statusChip, { backgroundColor: `${statusColor}22` }]}>
+                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusColor }} />
+                <Text style={{ color: statusColor, fontSize: 11, fontFamily: "Inter_700Bold" }}>{statusLabel}</Text>
               </View>
-              {assignment.ai.observations ? (
-                <Text style={[styles.aiReason, { color: c.foreground }]}>
-                  &ldquo;{assignment.ai.observations}&rdquo;
-                </Text>
-              ) : null}
-            </>
-          ) : (
-            <Text style={[styles.aiReason, { color: c.mutedForeground }]}>
-              {assignment.ai?.state === "pending" ? "AI is checking this event…" : "AI context unavailable"}
+            </View>
+            <Text style={[styles.violationType, { color: c.foreground, marginTop: 6, fontFamily: "PlusJakartaSans_800ExtraBold", fontSize: 22 }]}>
+              {assignment.violationType.label}
             </Text>
-          )}
-        </View>}
-
-        {/* Status with AI context: a suggestion only. The official Status does not change.
-            Dropped with the card above when there is no checker for this violation. */}
-        {assignment.ai && <View style={[styles.card, styles.aiCard, { backgroundColor: c.card, borderColor: c.border }]}>
-          <View style={styles.aiHeader}>
-            <Text style={[styles.cardLabel, { color: c.foreground }]}>Status with AI context</Text>
-            <Text style={[styles.aiNote, { color: c.mutedForeground }]}>suggestion only</Text>
           </View>
-          <SuggestedStatus assignment={assignment} muted={c.mutedForeground} />
-        </View>}
 
-        <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
-          <Text style={[styles.cardLabel, { color: c.foreground }]}>Assignment info</Text>
-          {[
-            { icon: "clock" as const, label: "Detected", value: `${formatDate(assignment.dispatchedAt)} · ${timeSince(assignment.dispatchedAt)}` },
-          ].map((row) => (
-            <View key={row.label} style={[styles.infoRow, { borderBottomColor: c.border, borderBottomWidth: 0, paddingBottom: 0 }]}>
-              <Feather name={row.icon} size={15} color={c.mutedForeground} />
+          {/* Closing banner: who dismissed / resolved it, when, and why */}
+          {isClosed && (
+            <View style={[styles.closedBanner, {
+              backgroundColor: assignment.status === "acknowledged" ? "rgba(244,63,94,0.10)" : "rgba(16,185,129,0.10)",
+              borderColor: assignment.status === "acknowledged" ? "rgba(244,63,94,0.35)" : "rgba(16,185,129,0.4)",
+            }]}>
+              <Feather
+                name={assignment.status === "acknowledged" ? "x" : "check"}
+                size={15}
+                color={assignment.status === "acknowledged" ? "#e11d48" : "#059669"}
+                style={{ marginTop: 3 }}
+              />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>{row.label}</Text>
-                <Text style={[styles.infoValue, { color: c.foreground }]}>{row.value}</Text>
+                <Text style={[styles.closedTitle, { color: c.foreground }]}>
+                  {assignment.status === "acknowledged" ? "Dismissed" : "Resolved"}
+                </Text>
+                {(!!assignment.reviewedBy || !!assignment.reviewedAt) && (
+                  <Text style={[styles.closedMeta, { color: c.mutedForeground }]}>
+                    {[assignment.reviewedBy ? `by ${assignment.reviewedBy}` : "",
+                      assignment.reviewedAt ? formatDate(assignment.reviewedAt) : ""].filter(Boolean).join(" · ")}
+                  </Text>
+                )}
+                <Text style={[styles.closedBody, { color: c.foreground }]}>
+                  {assignment.status === "acknowledged"
+                    ? (assignment.notes || "No reason provided.")
+                    : (assignment.citationIssued ? "Record file filed" : "No record file")}
+                </Text>
               </View>
             </View>
-          ))}
-        </View>
+          )}
 
-        <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
-          <Text style={[styles.cardLabel, { color: c.foreground }]}>
-            Assigned officers{assignment.assignedOfficerNames.length > 0 ? ` (${assignment.assignedOfficerNames.length})` : ""}
-          </Text>
-          {assignment.assignedOfficerNames.length === 0 ? (
-            <Text style={[styles.infoValue, { color: c.mutedForeground, marginTop: 0 }]}>None assigned</Text>
-          ) : (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Feather name="shield" size={14} color={c.success} />
-              <Text style={[styles.infoValue, { color: c.foreground, marginTop: 0 }]}>
-                {assignment.assignedOfficerNames[0].split(" ")[0]}
+          {/* INFO: the three facts an officer reads first, then what happened.
+              Status is a word, never a number; tap an (i) for what it means. */}
+          <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Text style={[styles.eyebrow, { color: c.mutedForeground }]}>Info</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <View style={[styles.infoTile, { backgroundColor: c.background, borderColor: c.border }]}>
+                <View style={styles.cardTitleRow}>
+                  <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>Status</Text>
+                  <Pressable onPress={() => setTip(tip === "status" ? null : "status")} hitSlop={8}>
+                    <Feather name="info" size={12} color={c.mutedForeground} />
+                  </Pressable>
+                </View>
+                <View style={{ flexDirection: "row" }}>
+                  <LevelPill label={assignment.levelLabel} />
+                </View>
+              </View>
+              <View style={[styles.infoTile, { backgroundColor: c.background, borderColor: c.border }]}>
+                <View style={styles.cardTitleRow}>
+                  <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>Object conf</Text>
+                  <Pressable onPress={() => setTip(tip === "object" ? null : "object")} hitSlop={8}>
+                    <Feather name="info" size={12} color={c.mutedForeground} />
+                  </Pressable>
+                </View>
+                <Text style={[styles.bigValue, { marginTop: 2, color: assignment.objectConfidence != null ? assignment.violationType.color : c.foreground }]}>
+                  {assignment.objectConfidence != null ? `${Math.round(assignment.objectConfidence * 100)}%` : "—"}
+                </Text>
+              </View>
+              {aiCheck && (
+                <View style={[styles.infoTile, { backgroundColor: c.background, borderColor: c.border }]}>
+                  <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>AI check</Text>
+                  <Text style={[styles.bigValue, { marginTop: 2, color: aiCheck.color }]}>{aiCheck.text}</Text>
+                </View>
+              )}
+              <View style={[styles.infoTile, { backgroundColor: c.background, borderColor: c.border }]}>
+                <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>Officers</Text>
+                <Text style={[styles.bigValue, { marginTop: 2, color: c.foreground }]} numberOfLines={1}>
+                  {assignment.assignedOfficerNames.length} assigned
+                </Text>
+              </View>
+            </View>
+            <Text style={[styles.description, { color: c.foreground, fontSize: 14 }]}>{assignment.description}</Text>
+          </View>
+
+          {tip && (
+            <View style={[styles.card, { backgroundColor: c.card, borderColor: c.foreground }]}>
+              <Text style={[styles.evidenceText, { color: c.foreground }]}>
+                {tip === "status"
+                  ? "Shows how strongly the detected evidence points to a violation. It's based only on what the system detected (objects, movement, duration, and time), not on the AI.\n\nMonitoring: An object or indicator linked to a violation was identified or noticed. Watch the scene.\nPossible: Some signs of a violation, but not enough to be sure. Review the alert before acting.\nLikely: Strong evidence of a violation. Review and respond."
+                  : "How certain the YOLOv8 model detected the respective object of the violation."}
               </Text>
-              {assignment.assignedOfficerNames.length > 1 && (
-                <Pressable onPress={() => setShowAllOfficers(true)}>
-                  <Text style={{ color: c.info, fontSize: 13, fontFamily: "Inter_600SemiBold" }}>…more</Text>
+            </View>
+          )}
+
+          {/* Citations filed so far — the officer's working memory for a multi-person scene */}
+          {citationsForAlert.length > 0 && (
+            <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+              <Text style={[styles.cardLabel, { color: c.foreground }]}>
+                Record files filed ({citationsForAlert.length})
+              </Text>
+              <View style={{ gap: 8 }}>
+                {citationsForAlert.map((cit) => {
+                  // Tappable only when the server would actually accept the edit
+                  // (CanEditOwnOpenCitation): your own citation, on an alert
+                  // nobody has closed yet.
+                  const canEdit = cit.officer === (officer?.officerId ?? null) && !sceneClosed;
+                  const Row = canEdit ? Pressable : View;
+                  return (
+                    <Row
+                      key={cit.id}
+                      {...(canEdit
+                        ? {
+                            onPress: () => { setEditingCitation(cit); setResolveModalVisible(true); },
+                            accessibilityRole: "button" as const,
+                            accessibilityLabel: `Edit the record file for ${cit.violator_name}`,
+                          }
+                        : {})}
+                      style={[officersStyles.row, { backgroundColor: c.secondary, borderColor: c.border }]}
+                    >
+                      <View style={[officersStyles.avatar, { backgroundColor: c.successLight }]}>
+                        <Feather name="file-text" size={12} color={c.success} />
+                      </View>
+                      <Text style={[officersStyles.name, { color: c.foreground }]}>{cit.violator_name}</Text>
+                      {canEdit && <Feather name="edit-2" size={13} color={c.mutedForeground} />}
+                    </Row>
+                  );
+                })}
+              </View>
+              {!sceneClosed && (
+                <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>Tap a name to correct it</Text>
+              )}
+            </View>
+          )}
+
+          {/* Details | AI context | Assigned */}
+          <View style={[styles.tabsBar, { backgroundColor: c.card, borderColor: c.border }]}>
+            {tabs.map((t) => {
+              const on = t.key === activeTab;
+              return (
+                <Pressable
+                  key={t.key}
+                  onPress={() => setDtab(t.key)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: on }}
+                  style={[styles.tabBtn, { backgroundColor: on ? c.primary : "transparent" }]}
+                >
+                  <Text style={{ fontSize: 12, fontFamily: "Inter_700Bold", color: on ? c.primaryForeground : c.mutedForeground }}>
+                    {t.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {activeTab === "details" && (
+            <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border, padding: 0, gap: 0, overflow: "hidden" }]}>
+              {[
+                {
+                  icon: "map-pin" as const,
+                  label: assignment.hasAddress ? "Address" : "Zone / Camera",
+                  value: assignment.location,
+                },
+                ...(assignment.hasAddress && assignment.cameraName
+                  ? [{ icon: "camera" as const, label: "Camera source", value: assignment.cameraName }]
+                  : []),
+                {
+                  icon: "clock" as const,
+                  label: "Detected",
+                  value: `${formatDate(assignment.dispatchedAt)} · ${timeSince(assignment.dispatchedAt)}`,
+                },
+              ].map((row, i) => (
+                <View
+                  key={row.label}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.border }}
+                >
+                  <View style={[styles.rowIcon, { backgroundColor: c.background }]}>
+                    <Feather name={row.icon} size={16} color={c.foreground} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.infoLabel, { color: c.mutedForeground }]}>{row.label}</Text>
+                    <Text style={[styles.infoValue, { color: c.foreground, marginTop: 0 }]}>{row.value}</Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
+
+          {/* AI context: what a local vision model saw. Marked AI-generated, dashed border. It
+              never changes the Status above. Only offered when this violation has a checker. */}
+          {activeTab === "ai" && assignment.ai && (
+            <View style={{ gap: 12 }}>
+              <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                <View style={styles.aiHeader}>
+                  <Text style={[styles.cardLabel, { color: c.foreground }]}>AI context</Text>
+                  <Text style={[styles.aiNote, { color: c.mutedForeground }]}>AI-generated · may be wrong</Text>
+                </View>
+                {assignment.ai?.state === "done" ? (
+                  <>
+                    <View style={[styles.aiPill, { marginTop: 0, backgroundColor: assignment.ai.badge.code === "ordinary" ? "rgba(245,158,11,0.16)" : assignment.ai.badge.code === "supports" ? "rgba(16,185,129,0.14)" : "rgba(100,116,139,0.14)" }]}>
+                      <Text style={[styles.aiPillText, { color: assignment.ai.badge.code === "ordinary" ? "#b45309" : assignment.ai.badge.code === "supports" ? "#047857" : c.mutedForeground }]}>
+                        {assignment.ai.badge.text}
+                        {assignment.ai.confidence ? ` · ${assignment.ai.confidence} confidence` : ""}
+                      </Text>
+                    </View>
+                    {assignment.ai.observations ? (
+                      <Text style={[styles.aiReason, { color: c.foreground }]}>
+                        &ldquo;{assignment.ai.observations}&rdquo;
+                      </Text>
+                    ) : null}
+                  </>
+                ) : (
+                  <Text style={[styles.aiReason, { color: c.mutedForeground }]}>
+                    {assignment.ai?.state === "pending" ? "AI is checking this event…" : "AI context unavailable"}
+                  </Text>
+                )}
+              </View>
+
+              {/* Status with AI context: a suggestion only. The official Status does not change. */}
+              <View style={[styles.card, styles.aiCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <View style={styles.aiHeader}>
+                  <Text style={[styles.cardLabel, { color: c.foreground }]}>Status with AI context</Text>
+                  <Text style={[styles.aiNote, { color: c.mutedForeground }]}>suggestion only</Text>
+                </View>
+                <SuggestedStatus assignment={assignment} muted={c.mutedForeground} />
+              </View>
+            </View>
+          )}
+
+          {activeTab === "assigned" && (
+            <View style={{ gap: 12 }}>
+              <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border, padding: 0, gap: 0, overflow: "hidden" }]}>
+                {assignment.assignedOfficerNames.length === 0 ? (
+                  <Text style={[styles.infoValue, { color: c.mutedForeground, margin: 16 }]}>None assigned</Text>
+                ) : (
+                  assignment.assignedOfficerNames.map((name, i) => {
+                    const you = !!officer?.name && name === officer.name;
+                    return (
+                      <View
+                        key={name}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.border }}
+                      >
+                        <View style={[styles.initialsAvatar, { backgroundColor: c.scheme === "dark" ? "#194756" : "#0e2a33" }]}>
+                          <Text style={{ color: "#fff", fontSize: 12, fontFamily: "PlusJakartaSans_700Bold" }}>{initialsOf(name)}</Text>
+                        </View>
+                        <Text style={[styles.infoValue, { color: c.foreground, marginTop: 0, flex: 1 }]} numberOfLines={1}>{name}</Text>
+                        <View style={[styles.statusChip, { backgroundColor: you ? c.closedSoft : c.background }]}>
+                          <Text style={{ fontSize: 10.5, fontFamily: "Inter_700Bold", color: you ? c.closed : c.mutedForeground }}>
+                            {you ? "You" : "Assigned"}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+
+              {/* Can't attend after all (emergency, conflicting call, etc.) — asks
+                  off the alert without a dispatcher's approval. */}
+              {isMine && !sceneClosed && (
+                <Pressable
+                  onPress={() => setReassignConfirmVisible(true)}
+                  disabled={busy}
+                  style={({ pressed }) => [
+                    styles.reassignBtn,
+                    { borderColor: c.warning, opacity: pressed || busy ? 0.7 : 1 },
+                  ]}
+                >
+                  <Feather name="repeat" size={15} color={c.warning} />
+                  <Text style={[styles.reassignBtnText, { color: c.warning }]}>Request Reassignment</Text>
                 </Pressable>
               )}
             </View>
           )}
         </View>
-
-        {/* Can't attend after all (emergency, conflicting call, etc.) — asks
-            off the alert without a dispatcher's approval. Placed right under
-            who's assigned, not in the sticky action bar, since it acts on
-            the assignment itself rather than closing the scene. */}
-        {isMine && !sceneClosed && (
-          <Pressable
-            onPress={() => setReassignConfirmVisible(true)}
-            disabled={busy}
-            style={({ pressed }) => [
-              styles.reassignBtn,
-              { borderColor: c.warning, opacity: pressed || busy ? 0.7 : 1 },
-            ]}
-          >
-            <Feather name="repeat" size={15} color={c.warning} />
-            <Text style={[styles.reassignBtnText, { color: c.warning }]}>Request Reassignment</Text>
-          </Pressable>
-        )}
-
-        {/* Citations filed so far — the officer's working memory for a multi-person scene */}
-        {citationsForAlert.length > 0 && (
-          <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
-            <Text style={[styles.cardLabel, { color: c.foreground }]}>
-              Record files filed ({citationsForAlert.length})
-            </Text>
-            <View style={{ gap: 8 }}>
-              {citationsForAlert.map((cit) => {
-                // Tappable only when the server would actually accept the edit
-                // (CanEditOwnOpenCitation): your own citation, on an alert
-                // nobody has closed yet. Offering the row otherwise would open
-                // a form that can only end in a 403.
-                const canEdit = cit.officer === (officer?.officerId ?? null) && !sceneClosed;
-                const Row = canEdit ? Pressable : View;
-                return (
-                  <Row
-                    key={cit.id}
-                    {...(canEdit
-                      ? {
-                          onPress: () => { setEditingCitation(cit); setResolveModalVisible(true); },
-                          accessibilityRole: "button" as const,
-                          accessibilityLabel: `Edit the record file for ${cit.violator_name}`,
-                        }
-                      : {})}
-                    style={[officersStyles.row, { backgroundColor: c.secondary, borderColor: c.border }]}
-                  >
-                    <View style={[officersStyles.avatar, { backgroundColor: c.successLight }]}>
-                      <Feather name="file-text" size={12} color={c.success} />
-                    </View>
-                    <Text style={[officersStyles.name, { color: c.foreground }]}>{cit.violator_name}</Text>
-                    {canEdit && <Feather name="edit-2" size={13} color={c.mutedForeground} />}
-                  </Row>
-                );
-              })}
-            </View>
-            {!sceneClosed && (
-              <Text style={[styles.cardLabel, { color: c.foreground, marginTop: 10, marginBottom: 0 }]}>
-                Tap a name to correct it
-              </Text>
-            )}
-          </View>
-        )}
-
       </AutoScrollView>
 
       <Modal visible={showAllOfficers} animationType="fade" transparent onRequestClose={() => setShowAllOfficers(false)}>
@@ -1956,14 +2140,14 @@ export default function AssignmentDetailScreen() {
         <View
           style={[
             styles.actionBar,
-            { backgroundColor: c.card, borderTopColor: c.border, paddingBottom: insets.bottom + (Platform.OS === "web" ? 16 : 8) },
+            { backgroundColor: c.card, borderTopColor: c.border, paddingBottom: insets.bottom + (Platform.OS === "web" ? 16 : 10) },
           ]}
         >
           {isMine && (
             <Pressable
               onPress={() => setDismissModalVisible(true)}
               disabled={busy}
-              style={({ pressed }) => [styles.dismissBtn, { borderColor: c.destructive, opacity: pressed || busy ? 0.7 : 1 }]}
+              style={({ pressed }) => [styles.dismissBtn, { borderColor: c.destructive + "59", backgroundColor: c.urgentSoft, opacity: pressed || busy ? 0.7 : 1 }]}
             >
               <Feather name="x" size={16} color={c.destructive} />
               <Text style={[styles.dismissBtnText, { color: c.destructive }]}>Dismiss</Text>
@@ -2069,7 +2253,7 @@ const rStyles = StyleSheet.create({
   // No height here — it's set per-instance where used (a definite `height`,
   // not maxHeight: see ResolveModal, which needs a definite parent size for
   // its ScrollView's flex: 1 to resolve against).
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: 1, borderBottomWidth: 0, paddingHorizontal: 20, paddingBottom: 36 },
+  sheet: { borderTopLeftRadius: 28, borderTopRightRadius: 28, borderWidth: 1, borderBottomWidth: 0, paddingHorizontal: 20, paddingBottom: 36 },
   handle: { width: 40, height: 4, borderRadius: 2, alignSelf: "center", marginTop: 12, marginBottom: 8 },
   header: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12 },
   iconWrap: { width: 44, height: 44, borderRadius: 12, alignItems: "center", justifyContent: "center" },
@@ -2157,20 +2341,22 @@ const cfStyles = StyleSheet.create({
   // even though the box itself is gone (one-handed, outdoor use).
   fieldGroup: { marginBottom: 14 },
   fieldLabel: { fontSize: 12, fontFamily: "Inter_500Medium", marginBottom: 6 },
-  underlineInput: { borderBottomWidth: 1, paddingVertical: 14, fontSize: 15, fontFamily: "Inter_400Regular" },
+  photoBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 12, borderRadius: 14, borderWidth: 1 },
+  underlineInput: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, minHeight: 46, fontSize: 14, fontFamily: "Inter_500Medium" },
+  formCard: { borderWidth: 1, borderRadius: 22, padding: 16, marginTop: 14 },
   underlinePicker: { flexDirection: "row", alignItems: "center", gap: 10 },
   underlinePickerText: { flex: 1, fontSize: 15, fontFamily: "Inter_400Regular" },
   sameAsBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 20 },
   sameAsBadgeText: { fontSize: 10, fontFamily: "Inter_600SemiBold" },
   // Notes stays boxed (not underline, unlike the rest of the form) —
   // reverted per feedback: the underline treatment read worse here.
-  notesInput: { borderWidth: 1, borderRadius: 12, padding: 14, fontSize: 15, fontFamily: "Inter_400Regular", minHeight: 90 },
+  notesInput: { borderWidth: 1, borderRadius: 16, padding: 14, fontSize: 15, fontFamily: "Inter_400Regular", minHeight: 90 },
   errorText: { fontSize: 13, fontFamily: "Inter_500Medium", marginTop: 12 },
   actionRow: { flexDirection: "row", gap: 10, marginTop: 16 },
   secondaryBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 15, borderRadius: 12, borderWidth: 1 },
-  addAnotherBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", marginTop: 22, marginBottom: 8 },
+  addAnotherBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 14, borderRadius: 18, borderWidth: 1, borderStyle: "dashed", marginTop: 22, marginBottom: 8 },
   secondaryBtnText: { fontSize: 14, fontFamily: "Inter_600SemiBold" },
-  primaryBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 15, borderRadius: 12 },
+  primaryBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 15, borderRadius: 999 },
   primaryBtnText: { color: "#fff", fontSize: 14, fontFamily: "Inter_600SemiBold" },
   barangaySheet: { position: "absolute", bottom: 0, left: 0, right: 0, borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: 1, borderBottomWidth: 0, padding: 20, paddingBottom: 36, gap: 8 },
   barangayRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 16, borderRadius: 12, borderWidth: 1 },
@@ -2210,7 +2396,16 @@ const styles = StyleSheet.create({
   statusPillTop: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 4 },
   statusPillText: { fontSize: 12, fontFamily: "Inter_600SemiBold" },
   scroll: { padding: 16, gap: 12 },
-  card: { borderRadius: 14, borderWidth: 1, padding: 16, gap: 14 },
+  card: { borderRadius: 22, borderWidth: 1, padding: 16, gap: 14 },
+  pageHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingBottom: 10, borderBottomWidth: 1 },
+  eyebrow: { fontSize: 10.5, letterSpacing: 1, fontFamily: "Inter_700Bold", textTransform: "uppercase" },
+  infoTile: { flexGrow: 1, flexBasis: "45%", borderWidth: 1, borderRadius: 16, padding: 10, gap: 4 },
+  tabsBar: { flexDirection: "row", padding: 4, borderRadius: 999, borderWidth: 1 },
+  tabBtn: { flex: 1, alignItems: "center", paddingVertical: 9, borderRadius: 999 },
+  metaRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  statusChip: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999 },
+  rowIcon: { width: 36, height: 36, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  initialsAvatar: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   cardLabel: { fontSize: 13, lineHeight: 18, fontFamily: "Inter_600SemiBold" },
   violationHeader: { flexDirection: "row", alignItems: "center", gap: 14 },
   iconCircle: { width: 56, height: 56, borderRadius: 16, alignItems: "center", justifyContent: "center" },
@@ -2257,11 +2452,11 @@ const styles = StyleSheet.create({
   infoLabel: { fontSize: 12, lineHeight: 16, fontFamily: "Inter_400Regular" },
   infoValue: { fontSize: 14, fontFamily: "Inter_500Medium", marginTop: 2 },
   actionBar: { flexDirection: "row", padding: 16, gap: 12, borderTopWidth: 1 },
-  dismissBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, borderWidth: 1 },
+  dismissBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 20, paddingVertical: 14, borderRadius: 999, borderWidth: 1 },
   dismissBtnText: { fontSize: 15, fontFamily: "Inter_600SemiBold" },
-  reassignBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 12, borderRadius: 12, borderWidth: 1 },
+  reassignBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 13, borderRadius: 999, borderWidth: 1 },
   reassignBtnText: { fontSize: 14, fontFamily: "Inter_600SemiBold" },
-  advanceBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 14, borderRadius: 12 },
+  advanceBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 14, borderRadius: 999 },
   advanceBtnText: { color: "#fff", fontSize: 15, fontFamily: "Inter_600SemiBold" },
   notFound: { marginTop: 12, fontSize: 16, fontFamily: "Inter_400Regular" },
   modalBackdrop: { flex: 1, justifyContent: "flex-end" },

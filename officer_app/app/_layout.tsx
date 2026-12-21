@@ -5,6 +5,11 @@ import {
   Inter_700Bold,
   useFonts,
 } from "@expo-google-fonts/inter";
+import {
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+  PlusJakartaSans_800ExtraBold,
+} from "@expo-google-fonts/plus-jakarta-sans";
 import { Stack, useRouter, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import React, { useEffect } from "react";
@@ -77,11 +82,23 @@ function RootLayoutNav() {
           stack push/pop transition doesn't flash the default (white) background
           before a screen renders — that flash read as a flicker when opening an
           assignment, especially in dark mode. */}
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.background } }}>
-        <Stack.Screen name="login" />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: c.background },
+          // One slide for going deeper, a touch slower than the OS default so
+          // it reads as a deliberate move rather than a cut; swipe-back still
+          // works.
+          animation: "slide_from_right",
+          animationDuration: 320,
+        }}
+      >
+        {/* Signing in and out change the place rather than going a step
+            deeper, so they cross-fade instead of sliding. */}
+        <Stack.Screen name="login" options={{ animation: "fade", animationDuration: 280 }} />
         <Stack.Screen name="forgot-password" />
         <Stack.Screen name="change-password" />
-        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="(tabs)" options={{ animation: "fade", animationDuration: 280 }} />
         <Stack.Screen name="assignment/[id]" />
       </Stack>
 
@@ -109,6 +126,9 @@ export default function RootLayout() {
     Inter_500Medium,
     Inter_600SemiBold,
     Inter_700Bold,
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+    PlusJakartaSans_800ExtraBold,
   });
 
   useEffect(() => {

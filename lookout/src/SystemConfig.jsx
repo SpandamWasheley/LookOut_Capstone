@@ -86,14 +86,14 @@ const trimNum = (n) => String(Math.round(n * 10) / 10);
 // ── Small controls ───────────────────────────────────────────────────────────
 function Toggle({ label, desc, value, onChange }) {
   return (
-    <div className="flex items-center justify-between py-2.5 gap-3">
-      <div>
+    <div className="flex items-start justify-between py-1 gap-4">
+      <div className="min-w-0 flex-1">
         <div className="text-[15px] font-medium" style={{ color: "var(--foreground)" }}>{label}</div>
         {desc && <div className="text-[13px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>{desc}</div>}
       </div>
       <button
         onClick={() => onChange(!value)}
-        className="relative w-9 h-5 rounded-full transition-all duration-200 flex-shrink-0"
+        className="relative w-9 h-5 rounded-full transition-all duration-200 flex-shrink-0 mt-0.5"
         style={{ background: value ? "var(--primary)" : "var(--secondary)", border: "1px solid var(--border)" }}
       >
         <div
@@ -108,14 +108,19 @@ function Toggle({ label, desc, value, onChange }) {
 const inputStyle = { background: "var(--card)", border: "1px solid var(--border)", color: "var(--foreground)" };
 
 // A labelled row: label + description on the left, the control on the right.
-function Row({ label, desc, children }) {
+function Row({ label, desc, children, stack = false }) {
+  // Label and control share the first line (the control wraps below the label
+  // when the column is too narrow for both); the description always runs the
+  // full width underneath, so it never gets squeezed into a sliver beside a
+  // control. `stack` puts the control under the description instead.
   return (
-    <div className="flex items-start justify-between gap-4">
-      <div className="min-w-0">
-        <div className="text-[14px] font-medium" style={{ color: "var(--foreground)" }}>{label}</div>
-        {desc && <div className="text-[13px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>{desc}</div>}
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex-1 min-w-[9rem] text-[14px] font-medium" style={{ color: "var(--foreground)" }}>{label}</div>
+        {!stack && <div className="flex items-center gap-1.5 flex-shrink-0">{children}</div>}
       </div>
-      <div className="flex items-center gap-1.5 flex-shrink-0">{children}</div>
+      {desc && <div className="text-[13px] mt-1 leading-snug" style={{ color: "var(--muted-foreground)" }}>{desc}</div>}
+      {stack && <div className="mt-2">{children}</div>}
     </div>
   );
 }
@@ -205,9 +210,17 @@ function DayPicker({ value, onChange }) {
   );
 }
 
-function Card({ title, note, onReset, children }) {
+// `cols` lays the card's settings out in columns that follow the CARD's width
+// (container queries), not the window's, so collapsing the sidebar re-flows
+// them smoothly instead of waiting for a viewport breakpoint.
+const COLS = {
+  3: "columns-1 @xl:columns-2 @4xl:columns-3",
+  4: "columns-1 @xl:columns-2 @4xl:columns-3 @6xl:columns-4",
+};
+
+function Card({ title, note, onReset, children, cols }) {
   return (
-    <div className="rounded-xl p-4 min-w-0" style={{ background: "var(--secondary)", border: "1px solid var(--border)" }}>
+    <div className="@container rounded-xl p-4 min-w-0" style={{ background: "var(--secondary)", border: "1px solid var(--border)" }}>
       <div className="flex items-start justify-between gap-3 mb-3">
         <div>
           <div className="text-[15px] font-semibold" style={{ color: "var(--foreground)" }}>{title}</div>
@@ -221,7 +234,11 @@ function Card({ title, note, onReset, children }) {
           </button>
         )}
       </div>
-      <div className="space-y-4">{children}</div>
+      {cols ? (
+        <div className={`${COLS[cols]} gap-x-8 [&>*]:break-inside-avoid [&>*]:mb-4 [&>*:last-child]:mb-0`}>{children}</div>
+      ) : (
+        <div className="space-y-4">{children}</div>
+      )}
     </div>
   );
 }
@@ -616,25 +633,38 @@ export function SystemConfig({ role = "admin" }) {
       />
     ),
     system: (
-      <TwoCols
-        left={
+      <div className="space-y-4">
           <Card title="Alerts and records" onReset={() => resetKeys(["evidence_retention_days", "evidence_auto_purge", "dispatcher_blur_toggle", "auto_start_detection", "far_mode"])}>
+<div className="grid grid-cols-1 @xl:grid-cols-2 @4xl:grid-cols-3 gap-x-8 gap-y-4 items-start">
+<div className="space-y-4 min-w-0">
             <Slider label="Evidence retention" value={form.evidence_retention_days} min={7} max={90} unit=" days"
               differs={differs("evidence_retention_days")}
-              desc="How long alert images and clips are kept before they may be deleted (RA 10173 storage limitation). The alert records themselves are always kept."
+              desc="How long alert images and clips are kept. Alert records are always kept."
               onChange={(v) => set("evidence_retention_days", v)} />
             <Toggle label="Delete old evidence automatically"
-              desc="When on, images and clips older than the retention period are deleted on a schedule."
+              desc="Deletes images and clips older than the retention period."
               value={form.evidence_auto_purge} differs={differs("evidence_auto_purge")}
               onChange={(v) => set("evidence_auto_purge", v)} />
+</div>
+<div className="space-y-4 min-w-0">
             <Toggle label="Let dispatchers turn off blur"
-              desc="Faces in evidence videos are always blurred for dispatchers. When on, dispatchers get the same Blur on/off button as administrators and can view the unblurred video. Officers never can."
+              desc="Gives dispatchers the Blur on/off button. Officers never get it."
               value={form.dispatcher_blur_toggle} differs={differs("dispatcher_blur_toggle")}
               onChange={(v) => set("dispatcher_blur_toggle", v)} />
             <Toggle label="Start detection automatically"
-              desc="When on, live monitoring starts a few seconds after LookOut starts."
+              desc="Starts live monitoring when LookOut starts."
               value={form.auto_start_detection} differs={differs("auto_start_detection")}
               onChange={(v) => set("auto_start_detection", v)} />
+            <Toggle label="Long-range scanning"
+              desc="Scans each frame in four sections to catch distant objects. Slower; turn off if the camera is close."
+              value={form.far_mode} differs={differs("far_mode")}
+              onChange={(v) => set("far_mode", v)} />
+</div>
+<div className="space-y-4 min-w-0">
+            <Toggle label="Alert sound"
+              desc="Plays a chime on new violations."
+              value={alertSound} differs={!alertSound}
+              onChange={(v) => { writeAlertSound(v); setAlertSound(v); }} />
             {/* Start Detection button — available without testing tools */}
             <div className="rounded-xl px-3.5 py-3 space-y-2"
               style={{ background: "var(--card)", border: "1px solid var(--border)" }}>
@@ -642,7 +672,7 @@ export function SystemConfig({ role = "admin" }) {
                 <div className="min-w-0">
                   <div className="text-[14px] font-medium" style={{ color: "var(--foreground)" }}>Start Detection</div>
                   <div className="text-[13px] mt-0.5" style={{ color: "var(--muted-foreground)" }}>
-                    Starts the detectors that are switched on in Settings on the live camera if reachable: smoking, drinking, dangerous weapon, parking, and waste. A detector that is off is skipped.
+                    Starts every detector.
                   </div>
                 </div>
                 {monitorState !== null && (
@@ -656,61 +686,49 @@ export function SystemConfig({ role = "admin" }) {
                   </button>
                 )}
               </div>
-              <div className="text-[12px] px-1" style={{ color: "var(--muted-foreground)" }}>
-                Parking and Waste require a zone drawn in Feeds → Edge Zones before they can run.
+              <div className="text-[13px]" style={{ color: "var(--muted-foreground)" }}>
+                Parking and Waste need a zone set.
               </div>
               {monitorError && (
                 <div className="text-[12px] px-1" style={{ color: "#ef4444" }}>{monitorError}</div>
               )}
             </div>
-            <Toggle label="Long-range scanning"
-              desc="When on, each frame is scanned in four sections to catch objects far from the camera. Slower but more sensitive at distance. Turn off when the camera is close to what it watches — runs several times faster."
-              value={form.far_mode} differs={differs("far_mode")}
-              onChange={(v) => set("far_mode", v)} />
-            <Toggle label="Show Tools"
-              value={testingTools} differs={testingTools}
-              onChange={(v) => { writeTestingTools(v); setTestingTools(v); }} />
-            <Toggle label="Alert sound"
-              desc="Plays a chime when a new violation arrives. Takes effect right away — no need to save. Also reachable from the notification bell."
-              value={alertSound} differs={!alertSound}
-              onChange={(v) => { writeAlertSound(v); setAlertSound(v); }} />
+</div>
+</div>
           </Card>
-        }
-        right={
-          <div className="space-y-4">
-            <Card title="Continuous recording"
-              note="Everything the camera sees, not only the violations. It records whenever LookOut is running and the camera is reachable — whether or not detection is on — and the oldest footage is deleted automatically to make room for the newest."
+            <Card cols={3} title="Continuous recording"
+              note="Records everything the camera sees while LookOut is running. Oldest footage is deleted first."
               onReset={() => resetKeys(["recording_enabled", "recording_mode", "recording_segment_minutes", "recording_retention_days", "recording_max_gb", "recording_timestamp"])}>
               <Toggle label="Record continuously"
-                desc="On by default. Independent of detection: stopping monitoring on Feeds does not stop the tape. The archive is browsed from Feeds, under Recordings."
+                desc="Keeps recording even when detection is off."
                 value={form.recording_enabled} differs={differs("recording_enabled")}
                 onChange={(v) => set("recording_enabled", v)} />
               <Row label="Recording quality"
-                desc="Processed: matches alert clip quality (1280px). Normal: full-resolution stream copy, no re-encoding, ~4× more disk. Both: runs two recordings simultaneously."
+                desc="Processed: 1280px. Normal: full resolution, about 4× more disk. Both: records both."
                 differs={differs("recording_mode")}>
                 <Choice value={form.recording_mode} onChange={(v) => set("recording_mode", v)}
                   options={[["clip", "Processed"], ["source", "Normal"], ["both", "Both"]]} />
               </Row>
               <Row label="Length of each file"
-                desc="A file can only be played once it is finished, so this is also how far behind the present the archive ends."
+                desc="Footage can be played only after its file is finished."
                 differs={differs("recording_segment_minutes")}>
                 <NumberBox value={form.recording_segment_minutes} min={1} max={60} unit=" min"
                   onChange={(v) => set("recording_segment_minutes", Math.round(v))} />
               </Row>
               <Row label="Keep footage for"
-                desc="Older footage is deleted to make room. Unlike alert evidence this has no off switch: the alternative is not that footage is kept, it is that the disk fills and recording stops."
+                desc="Older footage is deleted automatically. Cannot be turned off."
                 differs={differs("recording_retention_days")}>
                 <NumberBox value={form.recording_retention_days} min={1} max={90} unit=" days"
                   onChange={(v) => set("recording_retention_days", Math.round(v))} />
               </Row>
               <Row label="Disk the recordings may use"
-                desc="Whichever limit is reached first wins. Check the free space shown under Recordings before raising this."
+                desc="Oldest footage is deleted when either limit is reached."
                 differs={differs("recording_max_gb")}>
                 <NumberBox value={form.recording_max_gb} min={1} max={2000} unit=" GB"
                   onChange={(v) => set("recording_max_gb", Math.round(v))} />
               </Row>
               <Toggle label="Show the date and time on the recording"
-                desc="Stamps the date and time onto the video, so a file saved to USB still carries its own time. Not available in Original mode, which copies the camera stream without re-encoding."
+                desc="Burns the date and time into the video. Not available in Normal mode."
                 value={form.recording_timestamp} differs={differs("recording_timestamp")}
                 onChange={(v) => set("recording_timestamp", v)} />
               <div className="flex justify-end pt-1">
@@ -725,53 +743,54 @@ export function SystemConfig({ role = "admin" }) {
                 </button>
               </div>
             </Card>
-            <Card title="Event confirmation" onReset={() => resetKeys(["object_confirm_seconds", "cue_hold_seconds", "monitoring_min_seconds"])}>
+            <Card cols={3} title="Event confirmation" onReset={() => resetKeys(["object_confirm_seconds", "cue_hold_seconds", "monitoring_min_seconds"])}>
               <Row label="How long an object must be seen"
-                desc="How long a bottle, cigarette or knife must stay in view before the system starts watching it."
+                desc="How long an object must stay in view before it is tracked."
                 differs={differs("object_confirm_seconds")}>
                 <DurationBox seconds={form.object_confirm_seconds} version={version}
                   onChange={(s) => set("object_confirm_seconds", Math.round(s * 2) / 2)} />
               </Row>
               <Row label="How long a behaviour still counts"
-                desc="How long something like a hand raised to the mouth still counts after it was last seen. Keeps an alert steady instead of flickering."
+                desc="How long a behaviour still counts after it was last seen."
                 differs={differs("cue_hold_seconds")}>
                 <DurationBox seconds={form.cue_hold_seconds} version={version}
                   onChange={(s) => set("cue_hold_seconds", Math.round(s * 2) / 2)} />
               </Row>
               <Row label="Shortest event worth keeping"
-                desc="A Monitoring event shorter than this that never grew is dropped. Filters out vehicles and people passing through."
+                desc="Shorter Monitoring events that never grew are dropped."
                 differs={differs("monitoring_min_seconds")}>
                 <DurationBox seconds={form.monitoring_min_seconds} version={version}
                   onChange={(s) => set("monitoring_min_seconds", Math.round(s * 2) / 2)} />
               </Row>
               <div className="text-[12px]" style={{ color: "var(--muted-foreground)" }}>{TIMINGS_FOOTER}</div>
             </Card>
-            <Card title="AI checker"
+            <Card cols={4} title="AI checker"
               note="A local AI model looks at a short clip and describes the scene. It only adds context and a suggestion; it never changes an alert's status."
               onReset={() => resetKeys(["vlm_enabled", "vlm_model", "vlm_model_holdup", "vlm_frames"])}>
-              <Toggle label="AI checker" desc="Turn the AI checker on or off. Everything runs on this computer — nothing is sent anywhere."
+              <Toggle label="AI checker" desc="Runs on this computer. Nothing is sent anywhere."
                 value={form.vlm_enabled} differs={differs("vlm_enabled")} onChange={(v) => set("vlm_enabled", v)} />
-              <Row label="Model for smoking and drinking" desc="A smaller model is faster and fits alongside detection."
+              <Row label="Model for smoking and drinking" stack desc="A smaller model is faster and fits alongside detection."
                 differs={differs("vlm_model")}>
                 <input type="text" value={form.vlm_model} onChange={(e) => set("vlm_model", e.target.value)}
-                  className="w-48 px-2 py-1 rounded-lg text-[14px] outline-none" style={inputStyle} />
+                  className="w-full px-2.5 py-1.5 rounded-lg text-[14px] outline-none" style={inputStyle} />
               </Row>
-              <Row label="Model for dangerous weapons"
-                desc="A larger model for weapon sightings, where reading the scene correctly matters most. It is slower, so the AI note for one appears a little later. Leave blank to use the model above."
+              <Row label="Model for dangerous weapons" stack
+                desc="Larger model for weapon sightings. Slower. Leave blank to use the model above."
                 differs={differs("vlm_model_holdup")}>
                 <input type="text" value={form.vlm_model_holdup} onChange={(e) => set("vlm_model_holdup", e.target.value)}
-                  className="w-48 px-2 py-1 rounded-lg text-[14px] outline-none" style={inputStyle} />
+                  className="w-full px-2.5 py-1.5 rounded-lg text-[14px] outline-none" style={inputStyle} />
               </Row>
               <Row label="Frames per check"
-                desc="How many video frames the AI looks at each time. More frames give it more to go on but take longer."
+                desc="Video frames checked each time. More is slower."
                 differs={differs("vlm_frames")}>
                 <NumberBox value={form.vlm_frames} min={8} max={12} step={1} unit="frames"
                   onChange={(v) => set("vlm_frames", Math.min(12, Math.max(8, Math.round(v))))} />
               </Row>
+              <Toggle label="Show Tools"
+              value={testingTools} differs={testingTools}
+              onChange={(v) => { writeTestingTools(v); setTestingTools(v); }} />
             </Card>
-          </div>
-        }
-      />
+      </div>
     ),
   };
 
@@ -837,7 +856,7 @@ export function SystemConfig({ role = "admin" }) {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5">
-          <div className="max-w-5xl">
+          <div className="w-full max-w-[1800px]">
             {/* Account first and outside the settings gate: it fetches its own
                 data and saves itself, so a settings load that is slow or has
                 failed must not hide it. */}

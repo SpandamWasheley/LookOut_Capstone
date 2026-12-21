@@ -2,13 +2,14 @@ import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import React from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
-import { radius, space, SPINE, type as T } from "@/constants/theme";
+import { radius, space, type as T } from "@/constants/theme";
 import { ViolationIcon } from "@/components/ViolationIcon";
 import { Assignment } from "@/context/AssignmentContext";
 import { useColors } from "@/hooks/useColors";
 import { readable, wash } from "@/lib/tint";
+import { Reveal, stagger, usePressScale } from "@/lib/motion";
 
 /**
  * Whole words, not "3m ago".
@@ -30,11 +31,14 @@ function timeAgo(isoString: string): string {
 
 interface Props {
   assignment: Assignment;
+  /** Position in the list: staggers the entrance. Omit for no entrance. */
+  index?: number;
 }
 
-export default function AssignmentCard({ assignment }: Props) {
+export default function AssignmentCard({ assignment, index }: Props) {
   const router = useRouter();
   const c = useColors();
+  const press$ = usePressScale(0.985);
 
   /**
    * Status in the officer's language, not the database's.
@@ -62,9 +66,23 @@ export default function AssignmentCard({ assignment }: Props) {
         : c.mutedForeground;
 
   const typeColor = assignment.violationType.color;
+  const statusWash =
+    assignment.status === "active"
+      ? c.urgentSoft
+      : assignment.status === "acknowledged"
+        ? c.secondary
+        : c.closedSoft;
+  const levelWash =
+    assignment.levelLabel === "Likely"
+      ? c.urgentSoft
+      : assignment.levelLabel === "Possible"
+        ? c.pendingSoft
+        : c.secondary;
 
-  return (
+  const card = (
+    <Animated.View style={press$.style}>
     <Pressable
+      {...press$.handlers}
       onPress={() => {
         if (Platform.OS !== "web") Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         router.push(`/assignment/${assignment.id}`);
@@ -82,16 +100,17 @@ export default function AssignmentCard({ assignment }: Props) {
         c.lift(1),
       ]}
     >
-      {/* The spine. Coloured by violation type, so the list is scannable by
-          colour before a single word has been read. */}
+      {/* The spine: coloured by violation type, floating just inside the
+          card's left edge, so the list scans by colour first. */}
       <View style={[styles.spine, { backgroundColor: typeColor }]} />
 
       <View style={styles.body}>
         <View style={styles.top}>
           <View style={[styles.icon, { backgroundColor: wash(typeColor, c.scheme) }]}>
             <ViolationIcon
+              code={assignment.violationType.code}
               icon={assignment.violationType.icon}
-              size={17}
+              size={19}
               color={readable(typeColor, c.scheme)}
             />
           </View>
@@ -99,67 +118,53 @@ export default function AssignmentCard({ assignment }: Props) {
             <Text style={[T.heading, { color: c.foreground }]} numberOfLines={1}>
               {assignment.violationType.label}
             </Text>
-            <Text style={[T.meta, { color: c.mutedForeground }]}>
-              {timeAgo(assignment.dispatchedAt)}
-            </Text>
+            <View style={styles.where}>
+              <Feather name="map-pin" size={12} color={c.mutedForeground} />
+              <Text style={[T.meta, styles.whereText, { color: c.mutedForeground }]} numberOfLines={1}>
+                {assignment.location}
+              </Text>
+              <Text style={[T.meta, { color: c.mutedForeground }]}>·</Text>
+              <Text style={[T.meta, { color: c.mutedForeground }]} numberOfLines={1}>
+                {timeAgo(assignment.dispatchedAt)}
+              </Text>
+            </View>
           </View>
-          {/* A dot as well as the word: colour reads before text does, and
-              this is the one thing on the card worth reading first. */}
-          <View style={styles.status}>
+        </View>
+
+        <View style={[styles.foot, { borderTopColor: c.border }]}>
+          <Text style={[T.code, { color: c.foreground }]}>{assignment.code}</Text>
+          <View style={[styles.status, { backgroundColor: statusWash }]}>
             <View style={[styles.dot, { backgroundColor: status.color }]} />
             <Text style={[T.metaStrong, { color: status.color }]}>{status.label}</Text>
           </View>
         </View>
-
-        <View style={styles.where}>
-          <Feather name="map-pin" size={12} color={c.mutedForeground} />
-          <Text style={[T.meta, { color: c.mutedForeground }]} numberOfLines={1}>
-            {assignment.location}
-          </Text>
-        </View>
-
-        <Text style={[T.body, styles.desc, { color: c.foreground }]} numberOfLines={2}>
-          {assignment.description}
-        </Text>
-
-        {/* The code and the confidence level are a different kind of
-            information from the description — a reference and a judgement,
-            not a narrative — so a hairline separates them instead of a gap
-            the eye has to interpret. */}
-        <View style={[styles.foot, { borderTopColor: c.border }]}>
-          <Text style={[T.code, { color: c.mutedForeground }]}>{assignment.code}</Text>
-          {assignment.levelLabel ? (
-            <Text style={[T.metaStrong, { color: level }]}>{assignment.levelLabel}</Text>
-          ) : null}
-        </View>
       </View>
     </Pressable>
+    </Animated.View>
   );
+
+  // Only a card that arrives rises into place; the poll keeps existing ones.
+  return index === undefined ? card : <Reveal delay={stagger(index)}>{card}</Reveal>;
 }
 
 const styles = StyleSheet.create({
   card: { flexDirection: "row", borderWidth: 1, marginBottom: space.md, overflow: "hidden" },
-  spine: { width: SPINE },
-  body: { flex: 1, padding: space.base, minWidth: 0 },
+  spine: { position: "absolute", left: 0, top: 12, bottom: 12, width: 5, borderTopRightRadius: 3, borderBottomRightRadius: 3 },
+  body: { flex: 1, padding: space.base, paddingLeft: space.lg, minWidth: 0 },
   top: { flexDirection: "row", alignItems: "center", gap: space.md },
-  icon: {
-    width: 34,
-    height: 34,
-    borderRadius: radius.control,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  icon: { width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   name: { flex: 1, minWidth: 0, gap: space.xxs },
-  status: { flexDirection: "row", alignItems: "center", gap: space.xs },
-  dot: { width: 7, height: 7, borderRadius: radius.pill },
-  where: { flexDirection: "row", alignItems: "center", gap: space.xs, marginTop: space.md },
-  desc: { marginTop: space.xs },
+  status: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 3, borderRadius: radius.pill },
+  dot: { width: 6, height: 6, borderRadius: radius.pill },
+  where: { flexDirection: "row", alignItems: "center", gap: space.xs },
+  whereText: { flexShrink: 1 },
   foot: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     marginTop: space.md,
-    paddingTop: space.md,
+    paddingTop: space.sm + 2,
     borderTopWidth: 1,
   },
+  levelPill: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: radius.pill },
 });

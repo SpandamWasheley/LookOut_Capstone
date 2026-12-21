@@ -973,8 +973,8 @@ export function OfficersPage({ alerts = [], onOpenAlerts = () => {} }) {
             <h2 className="text-sm font-semibold text-white">Dispatchers</h2>
             <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>{visibleDispatchers.length} total</span>
           </div>
-          <div className="rounded-xl overflow-hidden flex-shrink-0" style={{ border: "1px solid var(--border)" }}>
-            <div className="grid px-4 py-2.5 text-[13px] font-semibold rounded-t-xl"
+          <div className="rounded-xl flex-shrink-0 scrollbar-visible lk-results" data-pending={searchPending || undefined} style={{ border: "1px solid var(--border)", maxHeight: 420, overflowY: "auto" }}>
+            <div className="grid px-4 py-2.5 text-[13px] font-semibold rounded-t-xl sticky top-0 z-10"
               style={{ gridTemplateColumns: "2fr 2fr 1.4fr 1.2fr 0.6fr", color: "var(--muted-foreground)", background: "var(--card)", borderBottom: "1px solid var(--border)" }}>
               <span>Name</span>
               <span className="pl-3">Email</span>

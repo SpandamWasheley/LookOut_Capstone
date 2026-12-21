@@ -18,7 +18,12 @@ export interface Assignment {
   code: string;
   violationType: ViolationTypeMeta;
   description: string;
+  /** Where it happened: the street when the camera has one on record, else the camera's zone. */
   location: string;
+  /** True when `location` is a street address rather than the camera's own name. */
+  hasAddress: boolean;
+  /** The camera, by name — shown under the address, never instead of it. */
+  cameraName: string;
   cameraCode: string | null;
   // What the officer reads: the Status, "Possible" or "Likely". There is deliberately no
   // score or percentage: it would read like a probability, which it is not.
@@ -60,7 +65,9 @@ function mapAlert(raw: api.ApiAlert, typesByCode: Record<string, ViolationTypeMe
     code: raw.code,
     violationType: raw.type === "parking" ? { ...baseType, ...PARKING_META } : baseType,
     description: raw.description,
-    location: raw.camera_zone || "Unknown location",
+    location: raw.camera_address || raw.camera_zone || "Unknown location",
+    hasAddress: !!raw.camera_address,
+    cameraName: raw.camera_zone || "",
     cameraCode: raw.camera,
     levelLabel: raw.level_label || "",
     objectConfidence: raw.object_confidence ?? null,

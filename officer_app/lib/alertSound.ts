@@ -2,7 +2,7 @@ import * as Haptics from "expo-haptics";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
-import { CHANNEL_ID } from "@/lib/notifications";
+import { CHANNEL_ID, alertsAreOn } from "@/lib/notifications";
 
 /**
  * The sound a new assignment makes when the app is the one that found it.
@@ -72,6 +72,8 @@ export interface AnnounceInput {
  */
 export async function announceNewAssignments({ count, id, label, location }: AnnounceInput) {
   if (count < 1) return;
+  // The officer switched alerts off on this phone (Profile > Notifications).
+  if (!alertsAreOn()) return;
   if (Date.now() - lastPushAt < PUSH_GRACE_MS) return;
 
   // Fires even where a notification cannot be presented (permission declined

@@ -23,8 +23,8 @@
    blue in the same hue as the accent (#85b7d6) reads clearly against both the
    card and the light-blue fill. */
 .dark .settings-slider {
-  --slider-empty: #3d607a;
-  --slider-thumb: #e8eef3;
+  --slider-empty: #4a4a52;
+  --slider-thumb: #f4f4f5;
 }
 
 .settings-slider:focus-visible {

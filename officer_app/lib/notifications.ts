@@ -101,7 +101,7 @@ async function ensureChannel() {
     description: "When dispatch assigns you a violation.",
     importance: Notifications.AndroidImportance.HIGH,
     vibrationPattern: [0, 250, 250, 250],
-    lightColor: "#0b5471",
+    lightColor: "#0e2a33",
   });
 }
 
@@ -115,7 +115,51 @@ function projectId(): string | undefined {
   );
 }
 
-export type PushStatus = "registered" | "denied" | "unsupported" | "failed";
+export type PushStatus = "registered" | "denied" | "unsupported" | "failed" | "off";
+
+/**
+ * The officer's own switch for alerts on THIS phone.
+ *
+ * Per handset, not per account, and held locally: it is a statement about
+ * this device's behaviour. Off means two things together -- the server stops
+ * pushing here (the token is withdrawn, exactly as on sign-out) and the app
+ * stops announcing assignments the poll finds. The list itself is untouched:
+ * nothing is hidden, the phone just stays quiet. Default is ON.
+ */
+const ENABLED_KEY = "lookout.alertsEnabled";
+let alertsOn = true;
+AsyncStorage.getItem(ENABLED_KEY)
+  .then((v) => {
+    if (v === "0") alertsOn = false;
+  })
+  .catch(() => {});
+
+/** Synchronous, for the poll's announce path; loaded at startup. */
+export const alertsAreOn = () => alertsOn;
+
+export async function getAlertsEnabled(): Promise<boolean> {
+  try {
+    alertsOn = (await AsyncStorage.getItem(ENABLED_KEY)) !== "0";
+  } catch {
+    // keep the cached value
+  }
+  return alertsOn;
+}
+
+export async function setAlertsEnabled(on: boolean): Promise<PushStatus> {
+  alertsOn = on;
+  try {
+    if (on) await AsyncStorage.removeItem(ENABLED_KEY);
+    else await AsyncStorage.setItem(ENABLED_KEY, "0");
+  } catch {
+    // The in-memory value still applies for this run.
+  }
+  if (!on) {
+    await forgetDevice();
+    return "off";
+  }
+  return registerForPush();
+}
 
 /**
  * Ask for permission, get this install's Expo token, and tell the server.
@@ -128,6 +172,7 @@ export type PushStatus = "registered" | "denied" | "unsupported" | "failed";
  * officer why their phone is quiet.
  */
 export async function registerForPush(): Promise<PushStatus> {
+  if (!(await getAlertsEnabled())) return "off";
   // A simulator has no push service behind it; asking produces an error that
   // looks like a bug rather than the expected answer.
   if (!Device.isDevice) return "unsupported";
@@ -168,6 +213,7 @@ export async function registerForPush(): Promise<PushStatus> {
  * screen reports it.
  */
 export async function currentPushStatus(): Promise<PushStatus> {
+  if (!(await getAlertsEnabled())) return "off";
   if (!Device.isDevice) return "unsupported";
   try {
     const { granted } = await Notifications.getPermissionsAsync();

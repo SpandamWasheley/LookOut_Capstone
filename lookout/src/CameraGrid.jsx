@@ -21,9 +21,16 @@ import { detectionColor } from "./constants/detectionTypes";
 // can't go faster than the camera serves frames no matter how low this is, and
 // near-continuous polling keeps a dev-server thread and the camera busy, so this
 // is the practical floor rather than 0.
+// The newest frame of each camera, kept across mounts. Overview and Feeds each
+// mount their own tile, so without this every tab switch started from nothing
+// and showed "Camera offline" until the first fetch landed -- which reads as the
+// camera dropping out when it never did. The cached frame is replaced (and
+// revoked) by the next one; it is never revoked on unmount.
+const lastFrames = new Map();
+
 function useLiveSnapshot(cam, intervalMs = 40) {
-  const [url, setUrl] = useState(null);
-  const urlRef = useRef(null);
+  const [url, setUrl] = useState(() => lastFrames.get(cam.dbId) ?? null);
+  const urlRef = useRef(lastFrames.get(cam.dbId) ?? null);
 
   useEffect(() => {
     if (!cam.isLive || cam.status === "offline") return undefined;
@@ -45,6 +52,7 @@ function useLiveSnapshot(cam, intervalMs = 40) {
         if (cancelled) { URL.revokeObjectURL(next); return; }
         if (urlRef.current) URL.revokeObjectURL(urlRef.current);
         urlRef.current = next;
+        lastFrames.set(cam.dbId, next);
         setUrl(next);
       } catch {
         /* keep the last good frame */
@@ -57,7 +65,7 @@ function useLiveSnapshot(cam, intervalMs = 40) {
       cancelled = true;
       controller.abort();
       if (timer) clearTimeout(timer);
-      if (urlRef.current) { URL.revokeObjectURL(urlRef.current); urlRef.current = null; }
+      // urlRef's frame stays: it is in lastFrames for the next mount to show.
     };
   }, [cam.dbId, cam.isLive, cam.status, intervalMs]);
 
@@ -377,6 +385,7 @@ function CameraTile({ cam, alert, isSelected, onSelect, onExpand, fill, quiet })
           src={liveUrl || cam.imageUrl}
           alt={`${cam.name} feed`}
           offline={cam.status === "offline"}
+          connecting={cam.isLive}
           className="w-full h-full object-cover transition-all duration-300"
         />
         {PROMO_VIDEO[cam.id] && !videoFailed && (
@@ -506,6 +515,7 @@ function ExpandedCamera({ cam, alert, onClose, isAdmin, onCameraUpdated }) {
             src={liveUrl || cam.imageUrl}
             alt={`${cam.name} feed`}
             offline={cam.status === "offline"}
+            connecting={cam.isLive}
             className="w-full h-full object-contain"
             iconSize={34}
           />
@@ -593,9 +603,12 @@ function ExpandedCamera({ cam, alert, onClose, isAdmin, onCameraUpdated }) {
 // "Camera offline" panel replaces the browser's broken-image icon and alt text. The <img> stays
 // mounted (hidden) while failed, so the snapshot polling that keeps updating `src` also brings
 // the picture back by itself when the camera returns.
-function FeedImage({ src, alt, offline, className, iconSize = 22 }) {
+// `connecting` is a live camera we have no frame from YET: a neutral dark panel,
+// not "offline" -- that word is only for a camera known (or seen) to be down.
+function FeedImage({ src, alt, offline, connecting = false, className, iconSize = 22 }) {
   const [failed, setFailed] = useState(false);
-  const down = offline || failed || !src;
+  const waiting = !src && connecting && !offline;
+  const down = offline || failed || (!src && !waiting);
   return (
     <>
       {src ? (
@@ -608,6 +621,7 @@ function FeedImage({ src, alt, offline, className, iconSize = 22 }) {
           onLoad={() => setFailed(false)}
         />
       ) : null}
+      {waiting && <div className="w-full h-full" style={{ background: "#0b0f14" }} />}
       {down && (
         <div className="w-full h-full flex flex-col items-center justify-center gap-1.5"
           style={{ background: "#0b0f14", color: "#64748b" }}>

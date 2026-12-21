@@ -41,7 +41,7 @@ export default function LoginPage({ onLogin, onForgotPassword }) {
         style={{ background: "var(--sidebar)", borderRight: "1px solid var(--sidebar-border)" }}
       >
         <div className="flex flex-col items-center gap-6 text-center">
-          <LookOutMark size={80} style={{ boxShadow: "0 8px 32px rgba(234,243,242,0.15)" }} />
+          <LookOutMark size={80} />
 
           <div>
             <div

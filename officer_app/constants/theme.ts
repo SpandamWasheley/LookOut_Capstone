@@ -30,6 +30,10 @@ export const font = {
   medium: "Inter_500Medium",
   semibold: "Inter_600SemiBold",
   bold: "Inter_700Bold",
+  /** Plus Jakarta Sans: titles, card headings and figures (the new look). */
+  displaySemi: "PlusJakartaSans_600SemiBold",
+  displayBold: "PlusJakartaSans_700Bold",
+  displayXBold: "PlusJakartaSans_800ExtraBold",
 } as const;
 
 /**
@@ -42,11 +46,11 @@ export const font = {
  */
 export const type = {
   /** Launch and login only — the app saying its own name. */
-  display: { fontFamily: font.bold, fontSize: 30, lineHeight: 34, letterSpacing: -0.6 },
+  display: { fontFamily: font.displayXBold, fontSize: 30, lineHeight: 34, letterSpacing: -0.6 },
   /** Screen titles. */
-  title: { fontFamily: font.bold, fontSize: 22, lineHeight: 27, letterSpacing: -0.3 },
+  title: { fontFamily: font.displayXBold, fontSize: 24, lineHeight: 27, letterSpacing: -0.3 },
   /** Card titles, sheet titles, the violation name. */
-  heading: { fontFamily: font.semibold, fontSize: 17, lineHeight: 22, letterSpacing: -0.2 },
+  heading: { fontFamily: font.displayBold, fontSize: 16, lineHeight: 22, letterSpacing: -0.2 },
   /** Running text. */
   body: { fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   bodyStrong: { fontFamily: font.medium, fontSize: 15, lineHeight: 21 },
@@ -70,7 +74,7 @@ export const type = {
   },
   /** Big single numbers — the profile counters. Tabular for the same reason. */
   figure: {
-    fontFamily: font.bold,
+    fontFamily: font.displayXBold,
     fontSize: 26,
     lineHeight: 30,
     letterSpacing: -0.5,
@@ -117,6 +121,9 @@ export const GUTTER = space.lg;
  */
 export const TOUCH_MIN = 48;
 
+/** Room the floating tab bar takes at the bottom of every tab screen. */
+export const TAB_CLEARANCE = 96;
+
 // ---------------------------------------------------------------------------
 // Radii
 // ---------------------------------------------------------------------------
@@ -130,9 +137,9 @@ export const radius = {
   /** Controls: inputs, buttons, chips, small swatches. */
   control: 8,
   /** Cards and anything that holds controls. */
-  card: 14,
+  card: 22,
   /** Sheets and modals — the thing that holds the cards. */
-  sheet: 22,
+  sheet: 28,
   /** Pills and avatars. */
   pill: 999,
 } as const;

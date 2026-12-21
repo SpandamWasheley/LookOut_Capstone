@@ -2,13 +2,14 @@ import { Feather } from "@expo/vector-icons";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
 import * as Haptics from "expo-haptics";
 import React from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { radius, space, type as T } from "@/constants/theme";
 import { useAssignments } from "@/context/AssignmentContext";
 import { useAuth } from "@/context/AuthContext";
 import { useColors } from "@/hooks/useColors";
+import { usePop } from "@/lib/motion";
 
 /** Route name → what the officer sees. Keyed by the file name under app/(tabs). */
 const TABS: Record<string, { label: string; icon: keyof typeof Feather.glyphMap; counts?: boolean }> = {
@@ -55,6 +56,11 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
     officerId == null
       ? 0
       : activeAssignments.filter((a) => a.assignedOfficerIds.includes(officerId)).length;
+  // The badge bounces when the number changes — a new assignment is the one
+  // thing in this bar worth a glance.
+  const badgePop = usePop(assigned);
+  // The focused tab's icon gives a small pop when it is chosen.
+  const focusPop = usePop(state.index);
 
   return (
     <View
@@ -62,12 +68,11 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
         styles.bar,
         {
           backgroundColor: c.card,
-          borderTopColor: c.border,
-          // The gesture bar's inset, plus a little, so the labels are not
-          // sitting on the handle. Web has no inset and needs the padding
-          // outright.
-          paddingBottom: insets.bottom + (Platform.OS === "web" ? space.md : space.sm),
+          borderColor: c.border,
+          // Floats above the gesture bar rather than sitting on it.
+          bottom: insets.bottom + space.sm,
         },
+        c.lift(2),
       ]}
     >
       {state.routes.map((route, index) => {
@@ -98,20 +103,22 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
             style={({ pressed }) => [styles.tab, { opacity: pressed && !focused ? 0.6 : 1 }]}
           >
             <View>
-              <Feather
-                name={tab.icon}
-                size={21}
-                color={focused ? c.primary : c.mutedForeground}
-              />
+              <Animated.View style={focused ? focusPop : undefined}>
+                <Feather
+                  name={tab.icon}
+                  size={21}
+                  color={focused ? c.primary : c.mutedForeground}
+                />
+              </Animated.View>
               {tab.counts && assigned > 0 && (
-                <View
-                  style={[styles.badge, { backgroundColor: c.urgent, borderColor: c.card }]}
+                <Animated.View
+                  style={[styles.badge, { backgroundColor: c.urgent, borderColor: c.card }, badgePop]}
                   // Already spoken by the tab's accessibilityLabel above.
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
                 >
                   <Text style={styles.badgeText}>{assigned > 99 ? "99+" : assigned}</Text>
-                </View>
+                </Animated.View>
               )}
             </View>
             <Text
@@ -134,8 +141,17 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
 }
 
 const styles = StyleSheet.create({
-  bar: { flexDirection: "row", borderTopWidth: 1, paddingTop: space.base },
-  tab: { flex: 1, alignItems: "center", gap: space.xs },
+  bar: {
+    position: "absolute",
+    left: space.base,
+    right: space.base,
+    flexDirection: "row",
+    borderWidth: 1,
+    borderRadius: 24,
+    paddingVertical: space.sm + 2,
+    paddingHorizontal: space.sm,
+  },
+  tab: { flex: 1, alignItems: "center", gap: space.xs, paddingVertical: 2 },
   label: { marginTop: space.xxs },
   badge: {
     position: "absolute",

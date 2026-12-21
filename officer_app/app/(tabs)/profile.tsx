@@ -8,14 +8,14 @@ import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Spinner } from "@/components/ui/Spinner";
 import { Toggle } from "@/components/ui/Toggle";
-import { GUTTER, radius, space, SPINE, type as T } from "@/constants/theme";
+import { GUTTER, radius, space, SPINE, TAB_CLEARANCE, type as T } from "@/constants/theme";
 import { useAssignments } from "@/context/AssignmentContext";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme, type ThemePreference } from "@/context/ThemeContext";
 import { useColors } from "@/hooks/useColors";
 import * as api from "@/lib/api";
 import { formatPhone, isValidPhone } from "@/lib/phone";
-import { currentPushStatus, registerForPush, type PushStatus } from "@/lib/notifications";
+import { currentPushStatus, registerForPush, setAlertsEnabled, type PushStatus } from "@/lib/notifications";
 
 // The two choices offered. "system" is still a real ThemePreference and is
 // still the value an officer who has never opened this screen holds — it is
@@ -154,9 +154,7 @@ export default function ProfileScreen() {
         style={[
           styles.header,
           {
-            backgroundColor: c.card,
-            borderBottomColor: c.border,
-            paddingTop: insets.top + (Platform.OS === "web" ? space.lg : space.md),
+            paddingTop: insets.top + (Platform.OS === "web" ? space.lg : space.base),
           },
         ]}
       >
@@ -165,7 +163,7 @@ export default function ProfileScreen() {
       </View>
 
       <AutoScrollView
-        contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + space.xxl }]}
+        contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + TAB_CLEARANCE + space.base }]}
         bounces={false}
         overScrollMode="never"
       >
@@ -176,8 +174,8 @@ export default function ProfileScreen() {
             c.lift(1),
           ]}
         >
-          <View style={[styles.avatar, { backgroundColor: c.primary }]}>
-            <Text style={[T.figure, { color: c.primaryForeground, fontSize: 22 }]}>
+          <View style={[styles.avatar, { backgroundColor: c.scheme === "dark" ? "#194756" : "#0e2a33", borderColor: c.scheme === "dark" ? "#ffffff" : "#F0D5BC" }]}>
+            <Text style={[T.figure, { color: "#ffffff", fontSize: 22 }]}>
               {initials || "O"}
             </Text>
           </View>
@@ -204,7 +202,14 @@ export default function ProfileScreen() {
             >
               {/* Tabular figures: three numbers side by side should line up on
                   their digits, not drift because a 1 is narrower than a 4. */}
-              <Text style={[T.figure, { color: c.foreground }]}>{item.n}</Text>
+              <Text
+                style={[
+                  T.figure,
+                  { color: item.label === "Resolved" ? c.closed : c.foreground },
+                ]}
+              >
+                {item.n}
+              </Text>
               <Text style={[T.meta, { color: c.mutedForeground }]}>{item.label}</Text>
             </View>
           ))}
@@ -336,6 +341,7 @@ export default function ProfileScreen() {
               <Text style={[T.meta, styles.hint, { color: c.mutedForeground }]}>
                 {{
                   registered: "This phone buzzes when dispatch assigns you a violation, even with the app closed.",
+                  off: "Switched off on this phone. Your assignments still appear in the app; it just stays quiet.",
                   denied: "Notifications are blocked for LookOut in your phone's settings.",
                   unsupported: "This device can't receive notifications. Sign in on a phone to get them.",
                   failed: "This phone couldn't register for notifications. Check your signal.",
@@ -343,6 +349,17 @@ export default function ProfileScreen() {
                 }[pushStatus]}
               </Text>
             </View>
+            {/* On means "I want alerts here", whatever the OS is doing: a
+                declined permission still reads as on, with the fix below. */}
+            <Toggle
+              value={pushStatus !== "off"}
+              onValueChange={async (on) => {
+                setPushStatus("unknown");
+                setPushStatus(await setAlertsEnabled(on));
+              }}
+              disabled={pushStatus === "unknown"}
+              accessibilityLabel="Alerts on this phone"
+            />
           </View>
 
           {pushStatus === "denied" && (
@@ -461,15 +478,16 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 const styles = StyleSheet.create({
   root: { flex: 1 },
   centre: { alignItems: "center", justifyContent: "center" },
-  header: { paddingHorizontal: GUTTER, paddingBottom: space.base, borderBottomWidth: 1 },
+  header: { paddingHorizontal: GUTTER, paddingBottom: space.xs },
   headline: { marginTop: space.xxs },
-  scroll: { paddingHorizontal: GUTTER, paddingTop: space.xl, gap: space.xl },
+  scroll: { paddingHorizontal: GUTTER, paddingTop: space.base, gap: space.xl },
 
   identity: { borderWidth: 1, paddingVertical: space.xl, alignItems: "center", gap: space.xs },
   avatar: {
     width: 68,
     height: 68,
     borderRadius: radius.pill,
+    borderWidth: 4,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: space.sm,
@@ -495,7 +513,7 @@ const styles = StyleSheet.create({
 
   section: { gap: space.md },
   sectionHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  sectionSpine: { width: SPINE, height: 14, borderRadius: 2 },
+  sectionSpine: { width: SPINE, height: 16, borderRadius: 2 },
   sectionBody: { borderWidth: 1, padding: space.base, gap: space.base },
 
   detail: { flexDirection: "row", alignItems: "flex-start", gap: space.md, paddingBottom: space.md, borderBottomWidth: 1 },

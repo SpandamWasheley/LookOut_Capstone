@@ -349,6 +349,8 @@ export interface ApiAlert {
   status: "active" | "dispatched" | "acknowledged" | "resolved";
   camera: string | null;
   camera_zone: string;
+  /** The street the camera is on, when one is recorded. */
+  camera_address?: string;
   timestamp: string;
   confidence: number;
   description: string;

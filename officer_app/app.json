@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "LookOut Officer",
+    "name": "LookOut",
     "slug": "lookout-officer",
     "version": "1.0.0",
     "orientation": "default",
@@ -18,7 +18,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#0b5471",
+        "backgroundColor": "#F5F3EF",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -49,8 +49,8 @@
           "image": "./assets/splash-icon.png",
           "imageWidth": 180,
           "resizeMode": "contain",
-          "backgroundColor": "#0b5471",
-          "dark": { "backgroundColor": "#0c1820" }
+          "backgroundColor": "#F5F3EF",
+          "dark": { "image": "./assets/splash-icon-dark.png", "backgroundColor": "#18181b" }
         }
       ],
       [

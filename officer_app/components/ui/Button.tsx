@@ -1,11 +1,12 @@
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import React from "react";
-import { Platform, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from "react-native";
+import { Animated, Platform, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from "react-native";
 
 import { radius, space, TOUCH_MIN, type as T } from "@/constants/theme";
 import { useColors } from "@/hooks/useColors";
 import { Spinner } from "@/components/ui/Spinner";
+import { usePressScale } from "@/lib/motion";
 
 /**
  * primary  the one action a screen is for — accept, save, sign in
@@ -50,6 +51,7 @@ export function Button({
 }: Props) {
   const c = useColors();
   const blocked = !!disabled || !!loading;
+  const press$ = usePressScale(0.97);
 
   const tone = {
     primary: { bg: c.primary, fg: c.primaryForeground, border: "transparent" },
@@ -64,8 +66,13 @@ export function Button({
   };
 
   return (
+    // The wrapper takes the layout role (width, alignment, caller styles) and
+    // the scale; the Pressable inside fills it. Scaling the Pressable itself
+    // would fight the function-style `style` it already computes.
+    <Animated.View style={[{ alignSelf: full ? "stretch" : "flex-start" }, style, press$.style]}>
     <Pressable
       onPress={press}
+      {...press$.handlers}
       disabled={blocked}
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -75,13 +82,12 @@ export function Button({
         {
           backgroundColor: tone.bg,
           borderColor: tone.border,
-          alignSelf: full ? "stretch" : "flex-start",
+          alignSelf: "stretch",
           // Disabled and pressed must not look the same. Disabled drops to
           // 0.4 and stays there; pressed only dips to 0.72 and springs back,
           // which reads as a press rather than as "nothing happened".
           opacity: disabled ? 0.4 : pressed ? 0.72 : 1,
         },
-        style,
       ]}
     >
       {loading ? (
@@ -97,6 +103,7 @@ export function Button({
           moment an icon appears. */}
       {(loading || icon) && !full ? <View style={{ width: space.xs }} /> : null}
     </Pressable>
+    </Animated.View>
   );
 }
 

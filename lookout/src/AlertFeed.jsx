@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bell, Clock, AlertTriangle, Radio, CheckCircle, X, Camera as CameraIcon, Moon, Sun, Sunset, ChevronRight, Search, ArrowUpDown } from "lucide-react";
+import { Bell, Clock, AlertTriangle, Radio, CheckCircle, X, Camera as CameraIcon, Moon, Sun, ChevronRight, Search, ArrowUpDown } from "lucide-react";
 import { SkeletonCards } from "./Skeletons";
 import { resolveViolationType, violationDisplay } from "./constants/violationTypes";
 import { ViolationModal } from "./ViolationModal";
@@ -493,16 +493,15 @@ function AlertCardView({ alert, onView, thin = false, extraPad = 0, now, fresh =
 
 // ── Shift Info ────────────────────────────────────────────────────────────────
 const SHIFTS = [
-  { name: "Day",     start: 6,  end: 14, label: "6:00 AM - 2:00 PM",  Icon: Sun,    color: "#f59e0b" },
-  { name: "Evening", start: 14, end: 22, label: "2:00 PM - 10:00 PM", Icon: Sunset, color: "#f97316" },
-  { name: "Night",   start: 22, end: 6,  label: "10:00 PM - 6:00 AM", Icon: Moon,   color: "#3b82f6" },
+  { name: "Morning", start: 6,  end: 17, label: "6:00 AM - 5:00 PM", Icon: Sun,  color: "#f59e0b" },
+  { name: "Evening", start: 17, end: 6,  label: "5:00 PM - 6:00 AM", Icon: Moon, color: "#3b82f6" },
 ];
 
 function getCurrentShift() {
   const h = new Date().getHours();
   return (
     SHIFTS.find((s) => s.start < s.end ? h >= s.start && h < s.end : h >= s.start || h < s.end)
-    ?? SHIFTS[2]
+    ?? SHIFTS[1]
   );
 }
 
@@ -822,9 +821,14 @@ export function AlertFeed({ showFilters = false, externalAlerts = null, loading 
     if (!parent) return;
 
     const recompute = () => {
-      const card = el.querySelector("[data-alert-card]");
-      if (!card) return;
-      const cs = window.getComputedStyle(card);
+      const cards = el.querySelectorAll("[data-alert-card]");
+      if (!cards.length) return;
+      // Measure the LAST card, never the first: a brand-new alert is first, and
+      // its enter animation starts at margin-bottom 0, so reading it mid-flight
+      // made the whole list miscount (and nothing measured again once the
+      // animation ended) -- the "N more…" row vanished and cards ran past the
+      // panel. The last card is never the one animating in.
+      const cs = window.getComputedStyle(cards[cards.length - 1]);
       const marginH = parseFloat(cs.marginTop || "0") + parseFloat(cs.marginBottom || "0");
       // Use the known base card height rather than measuring card.offsetHeight:
       // this same effect mutates that height (via extraPad below), and a stray

@@ -1,6 +1,8 @@
+import { Logo } from "@/components/Logo";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
+import { Backdrop } from "@/components/Backdrop";
 import React, { useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -50,6 +52,7 @@ export default function LoginScreen() {
       style={[styles.root, { backgroundColor: c.background }]}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
     >
+      <Backdrop />
       <ScrollView
         contentContainerStyle={[
           styles.scroll,
@@ -64,9 +67,7 @@ export default function LoginScreen() {
         {/* The same eye as the launcher icon and the web dashboard's own logo,
             so the home screen, the sign-in and the desk all carry one mark. */}
         <View style={styles.brand}>
-          <View style={[styles.mark, { backgroundColor: c.primary }]}>
-            <Feather name="eye" size={34} color={c.primaryForeground} />
-          </View>
+          <Logo size={72} />
           <Text style={[T.display, { color: c.foreground }]}>LookOut</Text>
         </View>
 

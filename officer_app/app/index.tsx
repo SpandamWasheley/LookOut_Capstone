@@ -1,9 +1,9 @@
-import { Feather } from "@expo/vector-icons";
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { Logo } from "@/components/Logo";
 import { Spinner } from "@/components/ui/Spinner";
-import { radius, space, type as T } from "@/constants/theme";
+import { space, type as T } from "@/constants/theme";
 import { useColors } from "@/hooks/useColors";
 
 /**
@@ -15,7 +15,7 @@ import { useColors } from "@/hooks/useColors";
  * indistinguishable from an app that has failed to start.
  *
  * Same mark as the launcher icon and the sign-in screen, so the handover from
- * the splash is seamless: the eye is already on screen when the splash lifts.
+ * the splash is seamless: the mark is already on screen when the splash lifts.
  */
 export default function IndexScreen() {
   const c = useColors();
@@ -23,9 +23,7 @@ export default function IndexScreen() {
   return (
     <View style={[styles.root, { backgroundColor: c.background }]}>
       <View style={styles.brand}>
-        <View style={[styles.mark, { backgroundColor: c.primary }]}>
-          <Feather name="eye" size={32} color={c.primaryForeground} />
-        </View>
+        <Logo size={72} />
         <Text style={[T.title, { color: c.foreground }]}>LookOut</Text>
       </View>
       <Spinner size={22} label="Opening LookOut" />
@@ -36,12 +34,4 @@ export default function IndexScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.xxxl },
   brand: { alignItems: "center", gap: space.sm },
-  mark: {
-    width: 64,
-    height: 64,
-    borderRadius: radius.card,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: space.xs,
-  },
 });

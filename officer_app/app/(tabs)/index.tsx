@@ -1,24 +1,42 @@
 import { Feather } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
 import React, { useMemo, useState } from "react";
-import { Platform, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import AssignmentCard from "@/components/AssignmentCard";
 import { AutoScrollView } from "@/components/AutoScrollView";
+import { FilterButton } from "@/components/FilterButton";
+import { FilterSheet } from "@/components/FilterSheet";
+import { Logo } from "@/components/Logo";
 import { AssignmentCardSkeleton } from "@/components/ui/Skeleton";
 import { Button } from "@/components/ui/Button";
-import { GUTTER, radius, space, SPINE, type as T } from "@/constants/theme";
+import { GUTTER, radius, space, TAB_CLEARANCE, type as T } from "@/constants/theme";
 import { useAssignments } from "@/context/AssignmentContext";
 import { useAuth } from "@/context/AuthContext";
 import { useColors } from "@/hooks/useColors";
+import { applyFilters, categoryOf, type Category, type DateFilter } from "@/lib/filters";
+import { animateLayout, Reveal } from "@/lib/motion";
+
+const CHIPS: { cat: Exclude<Category, "All">; color: string }[] = [
+  { cat: "Drinking", color: "#a855f7" },
+  { cat: "Waste", color: "#22c55e" },
+  { cat: "Smoking", color: "#6b8cae" },
+  { cat: "Parking", color: "#f97316" },
+  { cat: "Weapon", color: "#ef4444" },
+];
 
 export default function AssignmentsScreen() {
   const { activeAssignments, loading, error, refreshAssignments } = useAssignments();
   const { officer } = useAuth();
+  const router = useRouter();
   const c = useColors();
   const insets = useSafeAreaInsets();
 
   const [search, setSearch] = useState("");
+  const [category, setCategory] = useState<Category>("All");
+  const [date, setDate] = useState<DateFilter>("Any time");
+  const [sheet, setSheet] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const mine = useMemo(
@@ -32,38 +50,26 @@ export default function AssignmentsScreen() {
     [activeAssignments, officer],
   );
 
-  const searched = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) return mine;
-    return mine.filter(
-      (a) =>
-        a.violationType.label.toLowerCase().includes(query) ||
-        a.location.toLowerCase().includes(query) ||
-        a.description?.toLowerCase().includes(query),
-    );
-  }, [mine, search]);
+  const shown = useMemo(() => applyFilters(mine, category, date, search), [mine, category, date, search]);
 
-  /**
-   * The header greets the officer; the workload moved to the tab badge.
-   *
-   * This screen used to make the count the largest thing on it ("Three need
-   * you now"), on the reasoning that it is the only thing an officer opens
-   * the app to find out. That reasoning still holds -- the count now rides on
-   * the Assignments tab instead, where it is legible from EVERY screen rather
-   * than only this one, so it is demoted in size but promoted in reach.
-   */
+  // Most recent first: what the hero card's button opens.
+  const newest = useMemo(
+    () =>
+      [...mine].sort(
+        (a, b) => new Date(b.dispatchedAt).getTime() - new Date(a.dispatchedAt).getTime(),
+      )[0],
+    [mine],
+  );
+
+  const filtering = category !== "All" || date !== "Any time";
+
   const greeting = (() => {
     const hour = new Date().getHours();
     if (hour < 12) return "Good morning";
     if (hour < 18) return "Good afternoon";
     return "Good evening";
   })();
-
-  // Given name only. A greeting uses the name someone is actually called by,
-  // and the full record ("Spandam Washiley") reads as a database row.
   const firstName = (officer?.name ?? "").trim().split(/\s+/)[0] ?? "";
-
-  // Last two words, so "Spandam Washiley" -> "SW". Same rule as the Profile tab.
   const initials = (officer?.name ?? "")
     .split(" ")
     .filter(Boolean)
@@ -78,140 +84,220 @@ export default function AssignmentsScreen() {
     setRefreshing(false);
   };
 
+  const dark = c.scheme === "dark";
+  const openCount = mine.length;
+
   return (
     <View style={[styles.root, { backgroundColor: c.background }]}>
-      <View
-        style={[
-          styles.header,
-          {
-            backgroundColor: c.card,
-            borderBottomColor: c.border,
-            paddingTop: insets.top + (Platform.OS === "web" ? space.lg : space.md),
-          },
-        ]}
-      >
-        <View style={styles.identity}>
-          <View style={styles.identityText}>
-            <Text style={[T.meta, { color: c.mutedForeground }]}>{greeting},</Text>
-            <Text
-              style={[T.title, styles.headline, { color: c.foreground }]}
-              numberOfLines={1}
-            >
-              Officer {firstName}
-            </Text>
-          </View>
-          <View style={[styles.avatar, { backgroundColor: c.primary }]}>
-            <Text style={[T.figure, styles.avatarText, { color: c.primaryForeground }]}>
-              {initials || "O"}
-            </Text>
-          </View>
-        </View>
-
-        <View style={[styles.search, { backgroundColor: c.secondary, borderColor: c.border }]}>
-          <Feather name="search" size={15} color={c.mutedForeground} />
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Search your violations"
-            placeholderTextColor={c.mutedForeground}
-            style={[T.body, styles.searchInput, { color: c.foreground }]}
-            returnKeyType="search"
-          />
-          {search.length > 0 && (
-            <Pressable
-              onPress={() => setSearch("")}
-              accessibilityLabel="Clear search"
-              hitSlop={10}
-            >
-              <Feather name="x" size={15} color={c.mutedForeground} />
-            </Pressable>
-          )}
-        </View>
-      </View>
-
       <AutoScrollView
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={handleRefresh}
-            tintColor={c.primary}
-            colors={[c.primary]}
+            tintColor={c.foreground}
+            colors={[c.foreground]}
             progressBackgroundColor={c.card}
           />
         }
         contentContainerStyle={{
-          paddingBottom: insets.bottom + space.xxl,
+          paddingTop: insets.top + (Platform.OS === "web" ? space.lg : space.base),
+          paddingBottom: insets.bottom + TAB_CLEARANCE + space.base,
+          paddingHorizontal: GUTTER,
         }}
         overScrollMode="never"
       >
-        <View style={styles.list}>
-          {loading ? (
-            /* The card's own silhouette rather than a spinner, so the shape
-               about to be read is already in place and the screen does not
-               jump when the data lands. */
-            <>
-              <SectionHeading label="Assigned to you" />
-              <AssignmentCardSkeleton />
-              <AssignmentCardSkeleton />
-            </>
-          ) : error ? (
-            <View style={styles.empty}>
-              <Feather name="wifi-off" size={36} color={c.mutedForeground} />
-              <Text style={[T.heading, styles.emptyTitle, { color: c.foreground }]}>
-                Can&apos;t reach the server
-              </Text>
-              <Text style={[T.body, styles.emptyBody, { color: c.mutedForeground }]}>
-                {error}
-              </Text>
-              {/* There was no way back from this state before — the screen
-                  showed the error and waited for the next 4-second poll. */}
-              <Button label="Try again" onPress={refreshAssignments} variant="quiet" full={false} />
-            </View>
-          ) : searched.length === 0 ? (
-            <View style={styles.empty}>
-              <Feather
-                name={mine.length === 0 ? "check-circle" : "search"}
-                size={40}
-                color={c.mutedForeground}
-              />
-              <Text style={[T.heading, styles.emptyTitle, { color: c.foreground }]}>
-                {mine.length === 0 ? "Nothing assigned to you" : "No match"}
-              </Text>
-              <Text style={[T.body, styles.emptyBody, { color: c.mutedForeground }]}>
-                {mine.length === 0
-                  ? "New violations appear here as dispatch assigns them to you."
-                  : `Nothing here matches “${search.trim()}”. Try the violation type or the place.`}
-              </Text>
-            </View>
-          ) : (
-            <>
-              <SectionHeading label="Assigned to you" count={searched.length} />
-              {searched.map((a) => (
-                <AssignmentCard key={a.id} assignment={a} />
-              ))}
-            </>
-          )}
+        {/* Header: mark, greeting, avatar. */}
+        <View style={styles.identity}>
+          <Logo size={42} />
+          <View style={styles.identityText}>
+            <Text style={[T.meta, { color: c.mutedForeground }]}>{greeting},</Text>
+            <Text style={[T.title, { color: c.foreground, fontSize: 21, lineHeight: 26 }]} numberOfLines={1}>
+              Officer {firstName}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => router.navigate("/(tabs)/profile")}
+            accessibilityLabel="Open profile"
+            style={[styles.avatar, { backgroundColor: dark ? "#194756" : c.primary, borderColor: dark ? "#ffffff" : "#F0D5BC" }]}
+          >
+            <Text style={[T.label, { color: "#ffffff" }]}>{initials || "O"}</Text>
+          </Pressable>
         </View>
+
+        {/* Search + filter. */}
+        <View style={styles.searchRow}>
+          <View style={[styles.search, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Feather name="search" size={16} color={c.mutedForeground} />
+            <TextInput
+              value={search}
+              onChangeText={(v) => {
+                animateLayout();
+                setSearch(v);
+              }}
+              placeholder="Search your violations"
+              placeholderTextColor={c.mutedForeground}
+              style={[T.body, styles.searchInput, { color: c.foreground }]}
+              returnKeyType="search"
+            />
+            {search.length > 0 && (
+              <Pressable
+                onPress={() => {
+                  animateLayout();
+                  setSearch("");
+                }}
+                accessibilityLabel="Clear search"
+                hitSlop={10}
+              >
+                <Feather name="x" size={15} color={c.mutedForeground} />
+              </Pressable>
+            )}
+          </View>
+          <FilterButton onPress={() => setSheet(true)} active={filtering} label="Filter violations" />
+        </View>
+
+        {/* Daily overview. */}
+        <Reveal>
+          <View style={[styles.hero, { backgroundColor: "#0e2a33", borderColor: "rgba(130,195,214,0.18)" }]}>
+            <View style={[styles.blob, dark && styles.whiteBlob, { top: -32, right: -32, width: 128, height: 128 }]} />
+            <View style={[styles.blob, dark && styles.whiteBlob, { bottom: -40, right: 32, width: 96, height: 96, opacity: 0.2 }]} />
+            <View style={styles.heroTop}>
+              <View style={styles.heroEyebrow}>
+                <View style={[styles.heroDot, dark && { backgroundColor: "#ffffff" }]} />
+                <Text style={[T.metaStrong, styles.heroEyebrowText, dark && { color: "#ffffff" }]}>DAILY OVERVIEW</Text>
+              </View>
+              <View style={styles.heroBadge}>
+                <Text style={[T.metaStrong, { color: "#ffffff" }]}>{openCount} open</Text>
+              </View>
+            </View>
+            <Text style={[T.title, { color: "#ffffff", fontSize: 20, lineHeight: 26 }]}>
+              {openCount > 0
+                ? `${openCount} Active ${openCount === 1 ? "Alert" : "Alerts"} Assigned`
+                : "All Alerts Cleared"}
+            </Text>
+            <Text style={[T.meta, styles.heroSub]}>
+              {openCount > 0
+                ? "Review footage and resolve or dismiss each alert"
+                : "Great work. Your closed alerts are in History."}
+            </Text>
+            {newest && (
+              <Pressable
+                onPress={() => router.push(`/assignment/${newest.id}`)}
+                style={({ pressed }) => [styles.heroBtn, dark && { backgroundColor: "#ffffff" }, { opacity: pressed ? 0.85 : 1 }]}
+              >
+                <Text style={[T.label, { color: "#0e2a33" }]}>Inspect Recent Alert</Text>
+                <Feather name="arrow-right" size={14} color="#0e2a33" />
+              </Pressable>
+            )}
+          </View>
+        </Reveal>
+
+        {/* One chip per violation type, counting what is assigned to this
+            officer. Tapping one filters the list; tapping it again clears. */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} style={styles.chipsScroll}>
+          {CHIPS.map(({ cat, color }) => {
+            const n = mine.filter((a) => categoryOf(a) === cat).length;
+            const on = category === cat;
+            return (
+              <Pressable
+                key={cat}
+                onPress={() => {
+                  animateLayout();
+                  setCategory(on ? "All" : cat);
+                }}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: on ? c.primary : c.card,
+                    borderColor: on ? c.primary : c.border,
+                  },
+                ]}
+              >
+                <View style={[styles.chipDot, { backgroundColor: color }]} />
+                <Text style={[T.label, { color: on ? c.primaryForeground : c.foreground }]}>{cat}</Text>
+                <View style={[styles.chipCount, { backgroundColor: on ? "rgba(255,255,255,0.2)" : c.secondary }]}>
+                  <Text style={[T.metaStrong, { color: on ? c.primaryForeground : c.mutedForeground }]}>{n}</Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {loading ? (
+          <>
+            <SectionHeading label="Assigned to you" />
+            <AssignmentCardSkeleton />
+            <AssignmentCardSkeleton />
+          </>
+        ) : error ? (
+          <Reveal style={styles.empty}>
+            <Feather name="wifi-off" size={36} color={c.mutedForeground} />
+            <Text style={[T.heading, { color: c.foreground }]}>Can&apos;t reach the server</Text>
+            <Text style={[T.body, styles.emptyBody, { color: c.mutedForeground }]}>{error}</Text>
+            <Button label="Try again" onPress={refreshAssignments} variant="quiet" full={false} />
+          </Reveal>
+        ) : shown.length === 0 ? (
+          <Reveal style={styles.empty}>
+            <Feather name={mine.length === 0 ? "check-circle" : "search"} size={40} color={c.mutedForeground} />
+            <Text style={[T.heading, { color: c.foreground }]}>
+              {mine.length === 0 ? "Nothing assigned to you" : "No match"}
+            </Text>
+            <Text style={[T.body, styles.emptyBody, { color: c.mutedForeground }]}>
+              {mine.length === 0
+                ? "New violations appear here as dispatch assigns them to you."
+                : "Nothing matches this search or filter."}
+            </Text>
+            {mine.length > 0 && (filtering || search !== "") && (
+              <Button
+                label="Clear filter"
+                variant="quiet"
+                full={false}
+                onPress={() => {
+                  animateLayout();
+                  setCategory("All");
+                  setDate("Any time");
+                  setSearch("");
+                }}
+              />
+            )}
+          </Reveal>
+        ) : (
+          <>
+            <SectionHeading label="Assigned to you" count={shown.length} />
+            {shown.map((a, i) => (
+              <AssignmentCard key={a.id} assignment={a} index={i} />
+            ))}
+          </>
+        )}
       </AutoScrollView>
+
+      <FilterSheet
+        visible={sheet}
+        items={mine}
+        category={category}
+        date={date}
+        onClose={() => setSheet(false)}
+        onApply={(cat, d) => {
+          animateLayout();
+          setCategory(cat);
+          setDate(d);
+          setSheet(false);
+        }}
+      />
     </View>
   );
 }
 
-/**
- * A section heading: the spine, the name in sentence case, the count as data
- * on the right. This replaces `YOUR ASSIGNED VIOLATIONS · 2` — tracked-out
- * capitals with the number welded on by a middle dot.
- */
 function SectionHeading({ label, count }: { label: string; count?: number }) {
   const c = useColors();
   return (
     <View style={styles.section}>
-      <View style={[styles.sectionSpine, { backgroundColor: c.primary }]} />
-      <Text style={[T.label, { color: c.foreground }]}>{label}</Text>
+      <View style={[styles.sectionSpine, { backgroundColor: c.foreground }]} />
+      <Text style={[T.heading, { color: c.foreground }]}>{label}</Text>
       {count !== undefined && (
-        <Text style={[T.metaStrong, styles.sectionCount, { color: c.mutedForeground }]}>
-          {count}
-        </Text>
+        <View style={[styles.sectionPill, { backgroundColor: c.card, borderColor: c.border }]}>
+          <View style={[styles.sectionDot, { backgroundColor: c.closed }]} />
+          <Text style={[T.metaStrong, { color: c.foreground }]}>{count} active</Text>
+        </View>
       )}
     </View>
   );
@@ -219,38 +305,72 @@ function SectionHeading({ label, count }: { label: string; count?: number }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  header: {
-    paddingHorizontal: GUTTER,
-    paddingBottom: space.base,
-    borderBottomWidth: 1,
-  },
-  headline: { marginTop: space.xxs },
-  identity: { flexDirection: "row", alignItems: "center", gap: space.md },
+  identity: { flexDirection: "row", alignItems: "center", gap: space.md, marginBottom: space.base },
   identityText: { flex: 1, minWidth: 0 },
-  avatar: {
-    width: 42,
-    height: 42,
-    borderRadius: radius.pill,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  avatarText: { fontSize: 14 },
+  avatar: { width: 40, height: 40, borderRadius: 20, borderWidth: 2, alignItems: "center", justifyContent: "center" },
+
+  searchRow: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: space.base },
   search: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
     borderWidth: 1,
-    borderRadius: radius.control,
-    paddingHorizontal: space.md,
-    paddingVertical: Platform.OS === "ios" ? space.md : space.sm,
-    marginTop: space.base,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.base,
+    height: 44,
   },
   searchInput: { flex: 1, padding: 0 },
-  list: { paddingHorizontal: GUTTER, paddingTop: space.base },
-  section: { flexDirection: "row", alignItems: "center", gap: space.sm, marginBottom: space.md },
-  sectionSpine: { width: SPINE, height: 14, borderRadius: 2 },
-  sectionCount: { marginLeft: "auto" },
-  empty: { alignItems: "center", justifyContent: "center", paddingVertical: 72, gap: space.md },
-  emptyTitle: { marginTop: space.xs },
+  filterBtn: { width: 44, height: 44, borderRadius: 16, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+  filterDot: { position: "absolute", top: 7, right: 7, width: 10, height: 10, borderRadius: 5, borderWidth: 2 },
+
+  hero: { borderRadius: 24, borderWidth: 1, padding: space.lg, overflow: "hidden", marginBottom: space.md },
+  blob: { position: "absolute", borderRadius: 999, backgroundColor: "#F0D5BC", opacity: 0.2 },
+  heroTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: space.sm },
+  heroEyebrow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  whiteBlob: { backgroundColor: "#ffffff", opacity: 0.1 },
+  heroDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#F0D5BC" },
+  heroEyebrowText: { color: "#F0D5BC", letterSpacing: 1 },
+  heroBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.15)" },
+  heroSub: { color: "rgba(255,255,255,0.75)", marginTop: 4, marginBottom: space.base },
+  heroBtn: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#F0D5BC",
+    paddingHorizontal: space.base,
+    paddingVertical: space.sm + 2,
+    borderRadius: 999,
+  },
+
+  chipsScroll: { flexGrow: 0, marginHorizontal: -GUTTER },
+  chips: { gap: space.sm, paddingVertical: space.xs, paddingHorizontal: GUTTER, marginBottom: space.base },
+  chip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  chipDot: { width: 8, height: 8, borderRadius: 4 },
+  chipCount: { minWidth: 20, paddingHorizontal: 6, height: 20, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+
+  section: { flexDirection: "row", alignItems: "center", gap: space.sm, marginBottom: space.md, marginTop: space.xs },
+  sectionSpine: { width: 5, height: 20, borderRadius: 3 },
+  sectionPill: {
+    marginLeft: "auto",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  sectionDot: { width: 6, height: 6, borderRadius: 3 },
+  empty: { alignItems: "center", justifyContent: "center", paddingVertical: 56, gap: space.md },
   emptyBody: { textAlign: "center", maxWidth: 300 },
 });

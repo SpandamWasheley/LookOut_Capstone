@@ -32,11 +32,11 @@ const colors = {
   light: {
     // --- ground and ink ---------------------------------------------------
     /** Warm paper. The dashboard's --background. */
-    background: "#f6f0e7",
+    background: "#F5F3EF",
     /** Headers, cards and sheets sit just above the paper. */
-    card: "#fefaf3",
-    cardForeground: "#0b1e2c",
-    foreground: "#0b1e2c",
+    card: "#FFFFFF",
+    cardForeground: "#1A2433",
+    foreground: "#1A2433",
     /**
      * Secondary text. The dashboard uses #797c82, which is 3.7:1 on paper —
      * under the 4.5:1 floor for text this size. This is the single most-used
@@ -44,23 +44,23 @@ const colors = {
      * dashboard is read indoors on a monitor while this is read outdoors in
      * direct sun, so it is darkened to 5.2:1. The one deliberate departure.
      */
-    mutedForeground: "#5c6672",
+    mutedForeground: "#6B7785",
 
     // --- brand ------------------------------------------------------------
     /** Harbour. 7.5:1 on paper. Actions and active state only. */
-    primary: "#0b5471",
-    primaryForeground: "#f6f0e7",
+    primary: "#0e2a33",
+    primaryForeground: "#F5F3EF",
     /** Sky. Supporting accent — never a primary action in light mode, where
      *  it is far too pale to carry text. */
-    accent: "#85b7d6",
-    accentForeground: "#0b1e2c",
+    accent: "#F0D5BC",
+    accentForeground: "#0e2a33",
 
     // --- fills ------------------------------------------------------------
     /** Chips, search fields, segmented tracks. */
-    secondary: "#ede7dc",
-    secondaryForeground: "#0b5471",
+    secondary: "#F0EBE3",
+    secondaryForeground: "#0e2a33",
     /** Inputs and pills — one step deeper than `secondary`. */
-    muted: "#e4ddd2",
+    muted: "#EDE8DF",
     /** A surface that must read as lifted off the paper. */
     surface: "#ffffff",
 
@@ -68,8 +68,8 @@ const colors = {
     /** Tinted toward the brand rather than neutral grey: a hairline the same
      *  hue as the ink reads as part of the design, a grey one reads as a
      *  leftover default. */
-    border: "rgba(11, 84, 113, 0.14)",
-    input: "#ede7dc",
+    border: "#E5E0D8",
+    input: "#F0EBE3",
 
     // --- status (rule 2) --------------------------------------------------
     /** Open and waiting on this officer. */
@@ -107,36 +107,36 @@ const colors = {
   dark: {
     // --- ground and ink ---------------------------------------------------
     /** Deep night. Unchanged — it already matched the dashboard. */
-    background: "#0c1820",
-    card: "#0f2030",
+    background: "#18181b",
+    card: "#232327",
     cardForeground: "#f6f0e7",
     /** Warm off-white, not pure white: a night shift is most of this app's
      *  working life and #ffffff on #0c1820 glares. */
     foreground: "#f6f0e7",
     /** Raised from the dashboard's #797c82, which is only 4.0:1 on the card
      *  ground. 6.4:1. */
-    mutedForeground: "#94a3ab",
+    mutedForeground: "#A1A1AA",
 
     // --- brand ------------------------------------------------------------
     /** Sky. 8.5:1 on night. Harbour is unreadable on this ground, which is
      *  why the brand swaps to its lighter half here rather than staying put. */
-    primary: "#85b7d6",
-    primaryForeground: "#0b1a22",
-    accent: "#0b5471",
+    primary: "#FFFFFF",
+    primaryForeground: "#18181b",
+    accent: "#194756",
     accentForeground: "#f6f0e7",
 
     // --- fills ------------------------------------------------------------
-    secondary: "#152a3a",
-    secondaryForeground: "#85b7d6",
-    muted: "#142634",
+    secondary: "#121215",
+    secondaryForeground: "#F4F4F5",
+    muted: "#121215",
     /** In dark mode a surface is lifted by being LIGHTER than its ground, not
      *  by a shadow — a black shadow on a near-black ground says nothing. See
      *  `elevation()` in constants/theme.ts. */
-    surface: "#0f2030",
+    surface: "#232327",
 
     // --- structure --------------------------------------------------------
-    border: "rgba(133, 183, 214, 0.14)",
-    input: "#152a3a",
+    border: "#323238",
+    input: "#121215",
 
     // --- status (rule 2) --------------------------------------------------
     urgent: "#ef4444",
